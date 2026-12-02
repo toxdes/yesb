@@ -38,11 +38,11 @@ class MemoryBucket:
         prefix = prefix.strip("/") + "/"
         return [key for key in self.objects if key.startswith(prefix) and (suffix is None or key.endswith(suffix))]
 
-    def upload_file(self, path, key):
+    def upload_file(self, path, key, headers=None):
         self.objects[key] = Path(path).read_bytes()
 
-    def upload_text(self, content, key):
-        self.objects[key] = content.encode()
+    def read_text_optional(self, key):
+        return self.objects[key].decode() if key in self.objects else None
 
     def download_optional(self, key, path):
         if key not in self.objects:

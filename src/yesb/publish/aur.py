@@ -3,14 +3,13 @@
 import re
 import shlex
 import subprocess
-import tempfile
-from pathlib import Path
 
 from yesb.checksum import compute_hashes
 from yesb.config import Arch
 from yesb.helpers.container import bind_mount, host_identity
+from yesb.plan import Change, GitPush, Plan
 from yesb.process import check_tools, run
-from yesb.storage import Bucket
+from yesb.publish.direct import artifact_uploads
 
 BIN_PKGBUILD_TEMPLATE = """\
 # Maintainer: {maintainer}
@@ -76,23 +75,10 @@ def generate_srcinfo(repo, helper_image=None):
     )
     if result.returncode:
         detail = result.stderr.strip() or "no diagnostic output"
-        raise RuntimeError(
-            f"AUR srcinfo helper failed ({helper_image}): {detail}"
-        )
+        raise RuntimeError(f"AUR srcinfo helper failed ({helper_image}): {detail}")
     if not result.stdout.strip():
         raise RuntimeError("makepkg produced an empty .SRCINFO")
     return result.stdout.rstrip("\n") + "\n"
-
-
-def clone_or_pull(repo_name, workdir, aur_host, aur_user):
-    repo_path = workdir / repo_name
-    aur_url = f"{aur_user}@{aur_host}:{repo_name}.git"
-
-    if (repo_path / ".git").exists():
-        run(["git", "-C", str(repo_path), "pull", "--rebase"], cwd=workdir)
-    else:
-        run(["git", "clone", "--", aur_url, str(repo_path)], cwd=workdir)
-    return repo_path
 
 
 def validate_relationships(srcinfo, package_name, required):
@@ -122,59 +108,6 @@ def validate_relationships(srcinfo, package_name, required):
                 f"AUR {package_name}: PKGBUILD is missing {key}: {', '.join(sorted(missing))}; "
                 "update the project-owned PKGBUILD"
             )
-
-
-def push_aur(
-    repo_name,
-    pkgbuild_text,
-    *,
-    aur_host,
-    aur_user,
-    maintainer,
-    version,
-    srcinfo_helper_image=None,
-    relationships=None,
-):
-    with tempfile.TemporaryDirectory(prefix="aur-") as tmp:
-        workdir = Path(tmp)
-        repo = clone_or_pull(repo_name, workdir, aur_host, aur_user)
-
-        old_pkg = (
-            (repo / "PKGBUILD").read_text() if (repo / "PKGBUILD").exists() else ""
-        )
-        old_src = (
-            (repo / ".SRCINFO").read_text() if (repo / ".SRCINFO").exists() else ""
-        )
-
-        pkgbuild_text = pkgbuild_text.rstrip("\n") + "\n"
-        (repo / "PKGBUILD").write_text(pkgbuild_text)
-        srcinfo = generate_srcinfo(repo, srcinfo_helper_image)
-        if relationships is not None:
-            validate_relationships(srcinfo, repo_name, relationships)
-
-        if (
-            old_pkg.rstrip() == pkgbuild_text.rstrip()
-            and old_src.rstrip() == srcinfo.rstrip()
-        ):
-            print(f"  -> AUR {repo_name}: no changes, skipping")
-            return
-
-        (repo / ".SRCINFO").write_text(srcinfo)
-
-        run(["git", "-C", str(repo), "add", "PKGBUILD", ".SRCINFO"])
-        run(
-            [
-                "git",
-                "-C",
-                str(repo),
-                "commit",
-                "--author",
-                maintainer,
-                "-m",
-                f"Release {version}",
-            ]
-        )
-        run(["git", "-C", str(repo), "push", "-u", "origin", "HEAD:master"])
 
 
 def release_archives(config):
@@ -229,39 +162,56 @@ def binary_recipe(config, archives, maintainer):
     )
 
 
-def publish(config):
-    aur = config.aur
+def package_update(context, package_name, pkgbuild):
+    """Plan one AUR repository update: clone it, render .SRCINFO, compare."""
+    config, aur, hosting = context.config, context.config.aur, context.config.hosting.aur
+    version = config.project.version
+    checkout = context.workdir / package_name
+    run(["git", "clone", "--quiet", "--", f"{hosting.ssh_user}@{hosting.host}:{package_name}.git", str(checkout)])
+    staged = context.workdir / f"{package_name}.staged"
+    staged.mkdir()
+    pkgbuild = pkgbuild.rstrip("\n") + "\n"
+    (staged / "PKGBUILD").write_text(pkgbuild)
+    srcinfo = generate_srcinfo(staged, aur.srcinfo_helper_image)
+    validate_relationships(srcinfo, package_name, aur.relationships(version, package_name))
+
+    files = {"PKGBUILD": pkgbuild, ".SRCINFO": srcinfo}
+    current = {name: (checkout / name).read_text() if (checkout / name).exists() else None for name in files}
+    if all(content is None for content in current.values()):
+        change, label = Change.ADD, f"{package_name} {version}"
+    else:
+        same = all((current[name] or "").rstrip() == content.rstrip() for name, content in files.items())
+        change = Change.KEEP if same else Change.CHANGE
+        old = re.search(r"^\s*pkgver = (\S+)", current[".SRCINFO"] or "", re.MULTILINE)
+        label = f"{package_name} {old.group(1) if old else '(none)'} -> {version}"
+    return GitPush(label, checkout, "master", files, f"Release {version}", change, author=hosting.maintainer)
+
+
+def lock_key(config):
+    """The binary package uploads its archives beside direct downloads."""
+    return f"{config.hosting.release_prefix}/.direct.lock" if config.aur and config.aur.binary else None
+
+
+def plan(context):
+    config, aur = context.config, context.config.aur
     if aur is None:
         raise RuntimeError("aur: add an [aur] section")
-    hosting = config.hosting.aur
-    if not hosting.maintainer:
+    maintainer = config.hosting.aur.maintainer
+    if not maintainer:
         raise RuntimeError("hosting.aur.maintainer: required (defaults to project.maintainer)")
     check_tools("git", "ssh", "docker")
-    version = config.project.version
-
-    def push(package_name, pkgbuild):
-        push_aur(
-            package_name,
-            pkgbuild,
-            aur_host=hosting.host,
-            aur_user=hosting.ssh_user,
-            maintainer=hosting.maintainer,
-            version=version,
-            srcinfo_helper_image=aur.srcinfo_helper_image,
-            relationships=aur.relationships(version, package_name),
-        )
-        print(f"  -> AUR: {package_name} updated")
-
+    result = Plan("aur")
+    recipes = []
     if aur.source_pkgbuild:
-        push(aur.package_name, recipe(config, "source"))
+        recipes.append((aur.package_name, recipe(config, "source")))
     if aur.git_pkgbuild:
-        push(aur.git_package, recipe(config, "git"))
+        recipes.append((aur.git_package, recipe(config, "git")))
     if aur.binary:
         if config.hosting.public_base_url is None:
             raise RuntimeError("hosting.public_base_url: required to publish the binary AUR package")
         archives = release_archives(config)
-        bucket = Bucket.from_env()
-        print("Uploading release archives ...")
-        for tarball, _checksum in archives.values():
-            bucket.upload_file(tarball, f"{config.hosting.release_prefix}/{tarball.name}")
-        push(aur.binary_package, binary_recipe(config, archives, hosting.maintainer))
+        tarballs = [path for path, _checksum in archives.values()]
+        artifact_uploads(context, result, config.hosting.release_prefix, tarballs)
+        recipes.append((aur.binary_package, binary_recipe(config, archives, maintainer)))
+    result.actions += [package_update(context, name, pkgbuild) for name, pkgbuild in recipes]
+    return result

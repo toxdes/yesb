@@ -1,35 +1,132 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from support import MemoryBucket, Project
 
-from yesb.publish.direct import find_artifacts, upload_artifacts
+from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
+from yesb.publish import direct
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
-from yesb.publish.repository import reject_published_release, release_marker_key
+from yesb.publish.repository import release_marker_key, release_state
 from yesb.repo.apt import merge_packages
 
 
+def context(test, config, bucket):
+    workdir = tempfile.TemporaryDirectory()
+    test.addCleanup(workdir.cleanup)
+    return Context(config, workdir.name, bucket=bucket)
+
+
+ZIP = '\n[[release.artifacts]]\nname = "example-{version}.zip"\n'
+
+
 class DirectTests(unittest.TestCase):
-    def test_uploads_artifacts_with_checksums_once(self):
-        project = Project(
-            self,
-            '\n[[release.artifacts]]\nname = "example-{version}.zip"\n',
-            files={"dist/example-1.2.3.zip": "archive"},
-        )
+    def plan(self, project, bucket):
+        return direct.plan(context(self, project.config(), bucket))
+
+    def test_publishing_twice_converges_to_no_changes(self):
+        project = Project(self, ZIP, files={"dist/example-1.2.3.zip": "archive"})
         bucket = MemoryBucket()
 
-        upload_artifacts(bucket, "releases", find_artifacts(project.config()))
-        first = dict(bucket.objects)
-        upload_artifacts(bucket, "releases", find_artifacts(project.config()))
+        first = self.plan(project, bucket)
+        apply(first, context(self, project.config(), bucket))
+        second = self.plan(project, bucket)
 
-        self.assertEqual(set(first), {"releases/example-1.2.3.zip", "releases/example-1.2.3.zip.sha256"})
-        self.assertTrue(first["releases/example-1.2.3.zip.sha256"].decode().endswith("  example-1.2.3.zip\n"))
-        self.assertEqual(bucket.objects, first)
+        self.assertEqual(
+            [(a.change, a.key) for a in first.actions],
+            [
+                (Change.ADD, "releases/example-1.2.3.zip"),
+                (Change.ADD, "releases/example-1.2.3.zip.sha256"),
+            ],
+        )
+        self.assertTrue(bucket.objects["releases/example-1.2.3.zip.sha256"].decode().endswith("  example-1.2.3.zip\n"))
+        self.assertFalse(second.changed)
+        self.assertEqual(second.blockers, [])
 
-    def test_missing_artifact_fails_before_upload(self):
-        project = Project(self, '\n[[release.artifacts]]\nname = "example-{version}.zip"\n')
+    def test_a_different_file_under_a_published_name_blocks(self):
+        project = Project(self, ZIP, files={"dist/example-1.2.3.zip": "rebuilt"})
+        bucket = MemoryBucket(
+            {
+                "releases/example-1.2.3.zip": b"original",
+                "releases/example-1.2.3.zip.sha256": b"0" * 64 + b"  example-1.2.3.zip\n",
+            }
+        )
+
+        plan = self.plan(project, bucket)
+
+        self.assertEqual(
+            plan.blockers,
+            [f"releases/example-1.2.3.zip: published checksum differs from {project.root / 'dist/example-1.2.3.zip'}"],
+        )
+        with self.assertRaisesRegex(RuntimeError, "plan is blocked"):
+            apply(plan, context(self, project.config(), bucket))
+        self.assertEqual(bucket.objects["releases/example-1.2.3.zip"], b"original")
+
+    def test_missing_artifact_fails_before_planning(self):
+        project = Project(self, ZIP)
         with self.assertRaisesRegex(RuntimeError, "missing release artifact.*example-1.2.3.zip"):
-            find_artifacts(project.config())
+            self.plan(project, MemoryBucket())
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for key in ("repo/pool/a.deb", "repo/pool/b.deb", "repo/Release"):
+            (self.root / key).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / key).write_text(key)
+
+    def uploads(self, existing, manifest=None):
+        manifest = manifest or {"repo/pool/a.deb", "repo/pool/b.deb", "repo/Release"}
+        return tree_uploads(
+            self.root,
+            manifest,
+            existing,
+            order=lambda key: 0 if "pool" in key.parts else 1,
+            headers=lambda key: {},
+            immutable=lambda key: "pool" in key.parts,
+        )
+
+    def test_existing_payloads_are_kept_and_existing_metadata_replaced(self):
+        uploads = self.uploads({"repo/pool/a.deb", "repo/Release"})
+        self.assertEqual(
+            [(u.change, u.key) for u in uploads],
+            [
+                (Change.KEEP, "repo/pool/a.deb"),
+                (Change.ADD, "repo/pool/b.deb"),
+                (Change.CHANGE, "repo/Release"),
+            ],
+        )
+
+    def test_staged_files_must_match_the_manifest(self):
+        with self.assertRaisesRegex(RuntimeError, "differs from the approved publication manifest"):
+            self.uploads(set(), manifest={"repo/Release"})
+
+    def test_apply_skips_kept_objects_and_deletes_after_uploads(self):
+        bucket = MemoryBucket({"repo/pool/a.deb": b"published", "repo/pool/old.deb": b"old"})
+        plan = Plan("apt", [*self.uploads({"repo/pool/a.deb"}), Delete("repo/pool/old.deb")])
+
+        apply(plan, Context(None, self.root, bucket=bucket))
+
+        self.assertEqual(bucket.objects["repo/pool/a.deb"], b"published")
+        self.assertEqual(bucket.objects["repo/pool/b.deb"], b"repo/pool/b.deb")
+        self.assertNotIn("repo/pool/old.deb", bucket.objects)
+
+    def test_render_hides_unchanged_unless_verbose(self):
+        plan = Plan("docker", [Command("image:1.2.3", ("true",), Change.KEEP)])
+        self.assertEqual(render(plan), "docker\n  (no changes)")
+        self.assertEqual(render(plan, verbose=True), "docker\n  = image:1.2.3")
+        plan.blockers.append("example 1.2.3 is partially published")
+        self.assertEqual(render(plan), "docker\n  ! example 1.2.3 is partially published")
+
+    def test_release_state(self):
+        packages, marker = {"apt/pool/a_1.deb"}, "apt/.published/a/1.published"
+        self.assertEqual(release_state({"apt/pool/a_0.deb"}, packages, marker), "new")
+        self.assertEqual(release_state({"apt/pool/a_1.deb", marker}, packages, marker), "published")
+        self.assertEqual(release_state({"apt/pool/a_1.deb"}, packages, marker), ["apt/pool/a_1.deb"])
+        self.assertEqual(release_marker_key("rpm", "app", "3.0.0"), "rpm/.published/app/3.0.0.published")
 
 
 DOCKER = """
@@ -126,12 +223,6 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("Version: 3.0.0", merged)
         self.assertNotIn("Version: 2.9.0", merged)
         self.assertIn("Package: other", merged)
-
-    def test_published_versions_cannot_be_republished(self):
-        with self.assertRaisesRegex(RuntimeError, "app 3.0.0 is already published"):
-            reject_published_release({"rpm/app-3.0.0-1.x86_64.rpm"}, {"rpm/app-3.0.0-1.x86_64.rpm"}, "app", "3.0.0")
-        reject_published_release({"rpm/app-2.9.0-1.x86_64.rpm"}, {"rpm/app-3.0.0-1.x86_64.rpm"}, "app", "3.0.0")
-        self.assertEqual(release_marker_key("rpm", "app", "3.0.0"), "rpm/.published/app/3.0.0.published")
 
 
 if __name__ == "__main__":

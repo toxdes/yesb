@@ -83,10 +83,10 @@ the runtime is missing.
 
 ## Validate repositories
 
-Build package repositories without publishing:
+Show what publishing would change without writing anything:
 
 ```sh
-yesb publish apt rpm --dry-run
+yesb plan apt rpm                      # exit 0: no changes, 2: changes, 1: blocked
 ```
 
 Use `yesb serve apt` or `yesb serve rpm` when the user wants to install-test a temporary local
@@ -213,6 +213,7 @@ See the README's APT/RPM helper section for protocol limits and image maintenanc
    |---|---|
    | `./yesb/build_all.py` | `yesb build` |
    | `./yesb/release_<target>.py` | `yesb publish <target>` |
+   | `release_<target>.py --dry-run` | `yesb plan <target>` |
    | `--project-root DIR` | `yesb -C DIR ...` |
    | `release_apt.py --serve` | `yesb serve apt` |
    | `release_aur.py --type ...` | `yesb publish aur` |

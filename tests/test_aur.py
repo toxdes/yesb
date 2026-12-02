@@ -9,7 +9,8 @@ from support import Project
 
 from yesb.config import ConfigError
 from yesb.publish import aur
-from yesb.publish.aur import binary_recipe, generate_srcinfo, push_aur, recipe, validate_relationships
+from yesb.plan import Change, Context
+from yesb.publish.aur import binary_recipe, generate_srcinfo, package_update, recipe, validate_relationships
 
 HELPER = "example/aur-helper@sha256:" + "a" * 64
 AUR = f'\nmaintainer = "Maintainer <maintainer@example.com>"\n\n[aur]\nsrcinfo_helper_image = "{HELPER}"\n'
@@ -105,43 +106,65 @@ class AurRecipeTests(unittest.TestCase):
         self.assertIn("aur.source_pkgbuild: not a file", caught.exception.problems[0])
 
 
-class AurPublishTests(unittest.TestCase):
-    def test_publishes_only_configured_packages(self):
-        project = Project(
-            self,
-            AUR + 'source_pkgbuild = "PKGBUILD.source"\n',
-            files={"PKGBUILD.source": "pkgname=example\npkgver=0.1\n"},
-        )
-        with (
-            patch.object(aur, "check_tools"),
-            patch.object(aur, "push_aur") as push,
-            patch.object(aur.Bucket, "from_env") as bucket,
-        ):
-            aur.publish(project.config())
+class NoBucket:
+    def __getattr__(self, name):
+        raise AssertionError(f"bucket used: {name}")
 
-        self.assertEqual([call.args[0] for call in push.call_args_list], ["example"])
-        bucket.assert_not_called()
 
-    def test_missing_relationships_stop_before_commit_or_push(self):
-        srcinfo = "pkgbase = example-git\npkgver = 1.2.3\npkgname = example-git\n"
+class AurPlanTests(unittest.TestCase):
+    def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        with (
-            patch.object(aur, "clone_or_pull", return_value=Path(directory.name)),
-            patch.object(aur, "generate_srcinfo", return_value=srcinfo),
-            patch.object(aur, "run") as run,
-            self.assertRaisesRegex(RuntimeError, "missing provides"),
-        ):
-            push_aur(
-                "example-git",
-                "pkgver=1.2.3\n",
-                aur_host="aur.archlinux.org",
-                aur_user="aur",
-                maintainer="maintainer",
-                version="1.2.3",
-                relationships=REQUIRED,
-            )
-        run.assert_not_called()
+        self.workdir = Path(directory.name)
+        self.project = Project(
+            self,
+            AUR + 'git_pkgbuild = "PKGBUILD.git"\n',
+            files={"PKGBUILD.git": "pkgname=example-git\npkgver=0.1\n"},
+        )
+
+    def context(self):
+        return Context(self.project.config(), self.workdir, bucket=NoBucket())
+
+    def update(self, published, srcinfo):
+        """Plan an update against an AUR checkout holding the published files."""
+
+        def clone(command, **_):
+            checkout = Path(command[-1])
+            checkout.mkdir()
+            for name, content in published.items():
+                (checkout / name).write_text(content)
+
+        with patch.object(aur, "run", side_effect=clone), patch.object(aur, "generate_srcinfo", return_value=srcinfo):
+            return package_update(self.context(), "example-git", "pkgver=1.2.3\n")
+
+    def test_plans_only_configured_packages_without_storage(self):
+        with patch.object(aur, "check_tools"), patch.object(aur, "package_update") as update:
+            plan = aur.plan(self.context())
+
+        self.assertEqual([call.args[1] for call in update.call_args_list], ["example-git"])
+        self.assertEqual(len(plan.actions), 1)
+
+    def test_compares_with_the_published_recipe(self):
+        srcinfo = "pkgbase = example-git\n\tpkgver = 1.2.3\n\tprovides = example=1.2.3\n\tconflicts = example\npkgname = example-git\n"
+        new = self.update({}, srcinfo)
+        self.assertEqual((new.change, new.label), (Change.ADD, "example-git 1.2.3"))
+
+        old = srcinfo.replace("1.2.3", "1.2.2")
+        shutil.rmtree(self.workdir / "example-git")
+        shutil.rmtree(self.workdir / "example-git.staged")
+        changed = self.update({"PKGBUILD": "pkgver=1.2.2\n", ".SRCINFO": old}, srcinfo)
+        self.assertEqual((changed.change, changed.label), (Change.CHANGE, "example-git 1.2.2 -> 1.2.3"))
+        self.assertEqual(changed.files, {"PKGBUILD": "pkgver=1.2.3\n", ".SRCINFO": srcinfo})
+
+        shutil.rmtree(self.workdir / "example-git")
+        shutil.rmtree(self.workdir / "example-git.staged")
+        same = self.update({"PKGBUILD": "pkgver=1.2.3\n", ".SRCINFO": srcinfo}, srcinfo)
+        self.assertEqual(same.change, Change.KEEP)
+
+    def test_missing_relationships_stop_planning(self):
+        srcinfo = "pkgbase = example-git\npkgver = 1.2.3\npkgname = example-git\n"
+        with self.assertRaisesRegex(RuntimeError, "missing provides"):
+            self.update({}, srcinfo)
 
     def test_srcinfo_relationships_include_package_overrides(self):
         base = "pkgbase = example-git\nprovides = example=1.2.3\nconflicts = example\n"

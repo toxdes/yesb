@@ -1,44 +1,53 @@
 """Upload declared release artifacts as direct downloads."""
 
-from contextlib import ExitStack
-
 from yesb.checksum import compute_hashes
-from yesb.storage import Bucket
+from yesb.plan import Change, Plan, Upload
+from yesb.storage import IMMUTABLE
+
+CHECKSUM_HEADERS = {"ContentType": "text/plain", "CacheControl": IMMUTABLE}
 
 
 def find_artifacts(config):
-    """Return (artifact, path) pairs, failing when any declared file is missing."""
-    paths = [(artifact, config.build.output_dir / artifact.name) for artifact in config.artifacts]
-    missing = [artifact.name for artifact, path in paths if not path.is_file()]
+    """Return each declared artifact's path, failing when any is missing."""
+    paths = [config.build.output_dir / artifact.name for artifact in config.artifacts]
+    missing = [path.name for path in paths if not path.is_file()]
     if missing:
         raise RuntimeError(f"missing release artifact(s): {', '.join(missing)}")
     return paths
 
 
-def upload_artifacts(bucket, prefix, artifacts):
-    """Upload each artifact and its .sha256, skipping objects that exist."""
-    existing = set(bucket.list(prefix))
-    for artifact, path in artifacts:
-        key = f"{prefix}/{artifact.name}"
-        if key in existing:
-            print(f"  {key} (unchanged)")
-        else:
-            bucket.upload_file(path, key)
-        checksum_key = key + ".sha256"
-        if checksum_key in existing:
-            print(f"  {checksum_key} (unchanged)")
-        else:
-            bucket.upload_text(f"{compute_hashes(path)[2]}  {artifact.name}\n", checksum_key)
+def artifact_uploads(context, plan, prefix, paths):
+    """Plan each file and its .sha256 sidecar below prefix.
+
+    Published files are immutable: an existing file is kept when its
+    published checksum matches, and blocks the plan when it differs.
+    """
+    existing = set(context.bucket.list(prefix))
+    sidecars = context.workdir / "checksums"
+    sidecars.mkdir(exist_ok=True)
+    for path in paths:
+        key = f"{prefix}/{path.name}"
+        checksum = compute_hashes(path)[2]
+        sidecar = sidecars / f"{path.name}.sha256"
+        sidecar.write_text(f"{checksum}  {path.name}\n")
+        published = context.bucket.read_text_optional(key + ".sha256") if key in existing else None
+        if published is not None and published.split()[:1] != [checksum]:
+            plan.blockers.append(f"{key}: published checksum differs from {path}")
+            continue
+        plan.actions.append(Upload(key, path, Change.KEEP if key in existing else Change.ADD))
+        plan.actions.append(
+            Upload(key + ".sha256", sidecar, Change.KEEP if published else Change.ADD, CHECKSUM_HEADERS)
+        )
 
 
-def publish(config):
+def lock_key(config):
+    return f"{config.hosting.release_prefix}/.direct.lock"
+
+
+def plan(context):
+    config = context.config
     if not config.artifacts:
         raise RuntimeError("direct: declare [[release.artifacts]]")
-    artifacts = find_artifacts(config)
-    prefix = config.hosting.release_prefix
-    bucket = Bucket.from_env()
-    with ExitStack() as cleanup:
-        cleanup.callback(bucket.lock(f"{prefix}/.direct.lock"))
-        print(f"Uploading {len(artifacts)} release artifact(s) ...")
-        upload_artifacts(bucket, prefix, artifacts)
-    print("Done.")
+    result = Plan("direct")
+    artifact_uploads(context, result, config.hosting.release_prefix, find_artifacts(config))
+    return result

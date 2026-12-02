@@ -1,19 +1,26 @@
 """Build and push the project's runtime image with Buildx."""
 
 import re
+import subprocess
 
-from yesb.process import check_tools, git_revision, require_buildx, run
+from yesb.plan import Change, Command, Plan
+from yesb.process import check_tools, git_revision, require_buildx
 
 DOCKER_TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 
 
-def docker_command(config, revision):
+def docker_tags(config):
     docker = config.docker
-    version = config.project.version
-    build_args = {"VERSION": version, "GIT_SHA": revision, **docker.args}
-    tags = [f"{docker.image}:{version}"]
+    tags = [f"{docker.image}:{config.project.version}"]
     if docker.publish_latest:
         tags.append(f"{docker.image}:latest")
+    return tags
+
+
+def docker_command(config, revision):
+    docker = config.docker
+    build_args = {"VERSION": config.project.version, "GIT_SHA": revision, **docker.args}
+    tags = docker_tags(config)
     command = ["docker", "buildx", "build", "--platform", ",".join(arch.platform for arch in docker.archs), "--pull"]
     for key, value in build_args.items():
         command += ["--build-arg", f"{key}={value}"]
@@ -24,7 +31,18 @@ def docker_command(config, revision):
     return [*command, "--push", "--progress=plain", "-f", str(docker.dockerfile), str(docker.context)]
 
 
-def publish(config, *, dry_run=False):
+def published(tag):
+    """Whether the registry already has this tag."""
+    inspect = ["docker", "buildx", "imagetools", "inspect", tag]
+    return subprocess.run(inspect, capture_output=True, check=False).returncode == 0
+
+
+def lock_key(config):
+    return None
+
+
+def plan(context):
+    config = context.config
     if config.docker is None:
         raise RuntimeError("docker: add a [docker] section")
     version = config.project.version
@@ -32,10 +50,10 @@ def publish(config, *, dry_run=False):
         raise RuntimeError(f"project version is not a valid Docker tag: {version}")
     check_tools("docker")
     command = docker_command(config, git_revision(config.docker.context))
-    if dry_run:
-        print("  $ " + " ".join(command))
-        return
-    require_buildx(config.docker.archs)
-    print(f"\nPublishing Docker image for {', '.join(arch.platform for arch in config.docker.archs)} ...\n")
-    run(command)
-    print("Docker image published.")
+    tags = docker_tags(config)
+    if published(tags[0]):
+        change = Change.KEEP
+    else:
+        require_buildx(config.docker.archs)
+        change = Change.ADD
+    return Plan("docker", [Command(", ".join(tags), tuple(command), change)])

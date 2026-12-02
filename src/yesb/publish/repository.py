@@ -1,14 +1,11 @@
 """Steps shared by the APT and RPM repository publishers."""
 
-import enum
 import http.server
 import os
 
-
-class Mode(enum.Enum):
-    PUBLISH = "publish"
-    DRY_RUN = "dry-run"
-    SERVE = "serve"
+from yesb.plan import Change, Upload
+from yesb.process import check_tools
+from yesb.storage import IMMUTABLE
 
 
 def require_helper_image(image, key):
@@ -17,11 +14,14 @@ def require_helper_image(image, key):
     return image
 
 
-def reject_published_release(existing_keys, release_keys, package_name, version):
-    """Reject a release when any of its immutable package objects already exist."""
-    published = sorted(set(existing_keys).intersection(release_keys))
-    if published:
-        raise RuntimeError(f"{package_name} {version} is already published; existing object(s): {', '.join(published)}")
+def signing_key(context, plan):
+    """Return GPG_KEY_ID, blocking the plan when it is unset and unsigned output is not allowed."""
+    key = os.environ.get("GPG_KEY_ID")
+    if key:
+        check_tools("gpg")
+    elif not context.allow_unsigned:
+        plan.blockers.append("GPG_KEY_ID is required; pass --allow-unsigned to publish an unsigned repository")
+    return key
 
 
 def release_marker_key(prefix, package_name, version):
@@ -29,9 +29,37 @@ def release_marker_key(prefix, package_name, version):
     return f"{prefix}/.published/{package_name}/{version}.published"
 
 
-def write_release_marker(bucket, prefix, package_name, version):
-    """Record a published version so it can never be republished."""
-    bucket.upload_text(f"{package_name} {version}\n", release_marker_key(prefix, package_name, version))
+def release_state(existing, package_keys, marker_key):
+    """Return "new" or "published", or the keys of a partially published release."""
+    release = {*package_keys, marker_key}
+    present = release & set(existing)
+    if not present:
+        return "new"
+    if present == release:
+        return "published"
+    return sorted(present)
+
+
+def plan_release(context, plan, existing, packages, marker_key, name):
+    """Record an already published or partial release; return whether to stage a new one.
+
+    packages maps each package key to its local file.
+    """
+    state = release_state(existing, packages, marker_key)
+    if state == "new":
+        return True
+    if state == "published":
+        plan.actions += [Upload(key, path, Change.KEEP) for key, path in packages.items()]
+        plan.actions.append(Upload(marker_key, context.workdir / "marker", Change.KEEP))
+    else:
+        plan.blockers.append(f"{name} is partially published; existing object(s): {', '.join(state)}")
+    return False
+
+
+def marker_upload(context, marker_key, name):
+    path = context.workdir / "marker"
+    path.write_text(f"{name}\n")
+    return Upload(marker_key, path, Change.ADD, {"ContentType": "text/plain", "CacheControl": IMMUTABLE})
 
 
 def serve(directory, instructions, port=8080):

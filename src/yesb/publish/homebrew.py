@@ -2,10 +2,9 @@
 
 import json
 import re
-import tempfile
-from pathlib import Path
 
 from yesb.checksum import compute_hashes
+from yesb.plan import Change, GitPush, Plan
 from yesb.process import check_tools, run
 
 
@@ -47,25 +46,26 @@ def generate_formula(config, archives):
     return "\n".join(lines)
 
 
-def update_tap(config, formula_text):
+def lock_key(config):
+    return None
+
+
+def plan(context):
+    config = context.config
     homebrew = config.homebrew
-    with tempfile.TemporaryDirectory(prefix="homebrew-") as directory:
-        tap = Path(directory) / "tap"
-        run(["git", "clone", "--branch", homebrew.branch, "--", homebrew.remote, str(tap)])
-        formula_path = tap / "Formula" / f"{homebrew.formula}.rb"
-        formula_path.parent.mkdir(parents=True, exist_ok=True)
-        if formula_path.exists() and formula_path.read_text() == formula_text:
-            print(f"  -> Homebrew: {homebrew.formula} unchanged")
-            return
-        formula_path.write_text(formula_text)
-        run(["git", "-C", str(tap), "add", str(formula_path.relative_to(tap))])
-        run(["git", "-C", str(tap), "commit", "-m", f"Release {config.project.version}"])
-        run(["git", "-C", str(tap), "push", "origin", f"HEAD:{homebrew.branch}"])
-        print(f"  -> Homebrew: {homebrew.formula} updated")
-
-
-def publish(config):
-    if config.homebrew is None:
+    if homebrew is None:
         raise RuntimeError("homebrew: add a [homebrew] section")
     check_tools("git")
-    update_tap(config, generate_formula(config, find_archives(config)))
+    formula = generate_formula(config, find_archives(config))
+    tap = context.workdir / "tap"
+    run(["git", "clone", "--quiet", "--branch", homebrew.branch, "--", homebrew.remote, str(tap)])
+    name = f"Formula/{homebrew.formula}.rb"
+    current = tap / name
+    if not current.exists():
+        change = Change.ADD
+    else:
+        change = Change.KEEP if current.read_text() == formula else Change.CHANGE
+    push = GitPush(
+        f"{homebrew.tap}: {name}", tap, homebrew.branch, {name: formula}, f"Release {config.project.version}", change
+    )
+    return Plan("homebrew", [push])

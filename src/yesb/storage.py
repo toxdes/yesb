@@ -3,10 +3,8 @@
 import os
 import time
 import uuid
-from pathlib import Path
 
 from yesb.env import require_env
-from yesb.paths import confined_path
 
 IMMUTABLE = "public, max-age=31536000, immutable"
 
@@ -36,19 +34,18 @@ class Bucket:
         )
         return cls(client, env["AWS_BUCKET"])
 
-    def upload_file(self, path, key):
-        self.client.upload_file(str(path), self.name, key)
+    def upload_file(self, path, key, headers=None):
+        self.client.upload_file(str(path), self.name, key, ExtraArgs=dict(headers or {}))
         print(f"  {key}")
 
-    def upload_text(self, content, key):
-        self.client.put_object(
-            Bucket=self.name,
-            Key=key,
-            Body=content.encode(),
-            ContentType="text/plain",
-            CacheControl=IMMUTABLE,
-        )
-        print(f"  {key}")
+    def read_text_optional(self, key):
+        """Return an object's text, or None when it does not exist."""
+        try:
+            return self.client.get_object(Bucket=self.name, Key=key)["Body"].read().decode()
+        except Exception as error:
+            if _error_code(error) in {"404", "NoSuchKey"}:
+                return None
+            raise
 
     def download_optional(self, key, path):
         """Download an object; return False when it does not exist."""
@@ -122,27 +119,3 @@ class Bucket:
             print(f"Acquired publish lock: {key}")
             return release
         raise RuntimeError(f"could not acquire publish lock: {key}")
-
-    def upload_tree(self, root, *, allowed_keys, order, headers, skip_existing=()):
-        """Upload a staged repository whose files exactly match allowed_keys."""
-        root = Path(root)
-        actual = set()
-        for path in root.rglob("*"):
-            if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                raise RuntimeError("refusing to upload nonregular repository entries")
-            if path.is_file():
-                key = path.relative_to(root).as_posix()
-                confined_path(root, key)
-                actual.add(key)
-        if actual != set(allowed_keys):
-            raise RuntimeError("repository upload differs from the approved publication manifest")
-        skip_existing = set(skip_existing)
-        paths = sorted((root / key for key in actual), key=lambda path: (order(path.relative_to(root)), str(path)))
-        for path in paths:
-            relative = path.relative_to(root)
-            key = relative.as_posix()
-            if key in skip_existing:
-                print(f"  {key} (unchanged)")
-                continue
-            self.client.upload_file(str(path), self.name, key, ExtraArgs=headers(relative))
-            print(f"  {key}")

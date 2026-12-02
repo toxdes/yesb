@@ -2,26 +2,22 @@
 
 import gzip
 import os
-import shutil
 import subprocess
-import sys
-import tempfile
-from contextlib import ExitStack
-from pathlib import Path
 
 from yesb.helpers.container import prepare_repository
 from yesb.paths import confined_path
+from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
-    Mode,
-    reject_published_release,
+    marker_upload,
+    plan_release,
     release_marker_key,
     require_helper_image,
     serve,
-    write_release_marker,
+    signing_key,
 )
 from yesb.signing import export_public_key, signer_from_env
-from yesb.storage import IMMUTABLE, Bucket
+from yesb.storage import IMMUTABLE
 
 
 def upload_order(relative):
@@ -78,107 +74,104 @@ def sign_release(release_path, key_id, passphrase=None):
     )
 
 
-def publish(config, mode, *, allow_unsigned=False):
-    if config.deb is None:
-        raise RuntimeError("apt: add a [deb] section")
-    image = require_helper_image(config.deb.helper_image, "deb.helper_image")
-    hosting = config.hosting
-    prefix, suite, component = hosting.apt_prefix, hosting.apt.suite, hosting.apt.component
-    package_name = config.deb.package_name
-    version = config.project.version
-    archs = tuple(arch.deb for arch in config.build.archs)
-    pool = f"pool/{component}/{package_name[0]}/{package_name}"
+class Layout:
+    """Where this project's packages live in the shared repository."""
 
+    def __init__(self, config):
+        if config.deb is None:
+            raise RuntimeError("apt: add a [deb] section")
+        hosting = config.hosting
+        self.prefix, self.suite, self.component = hosting.apt_prefix, hosting.apt.suite, hosting.apt.component
+        self.package_name = config.deb.package_name
+        self.version = config.project.version
+        self.archs = tuple(arch.deb for arch in config.build.archs)
+        self.pool = f"{self.prefix}/pool/{self.component}/{self.package_name[0]}/{self.package_name}"
+
+
+def repository_options(config, existing_packages):
+    """What the helper needs to write the repository; Release fields come from here."""
+    layout = Layout(config)
+    return dict(
+        prefix=layout.prefix,
+        component=layout.component,
+        suite=layout.suite,
+        archs=layout.archs,
+        package_name=layout.package_name,
+        origin=config.hosting.apt.origin,
+        label=config.hosting.apt.label,
+        existing_packages=existing_packages,
+    )
+
+
+def stage(config, repo, existing_packages):
+    """Build the repository in the helper image; return its manifest of keys."""
     check_tools("docker")
-    gpg_key = os.environ.get("GPG_KEY_ID")
-    if gpg_key:
-        check_tools("gpg")
-    signer = signer_from_env()
-    if mode is Mode.PUBLISH and not gpg_key and not allow_unsigned:
-        raise RuntimeError("GPG_KEY_ID is required to publish; pass --allow-unsigned to override")
+    repo.mkdir()
+    print(f"Building apt repository in {repo} ...")
+    image = require_helper_image(config.deb.helper_image, "deb.helper_image")
+    return prepare_repository("apt", image, repo, find_debs(config), repository_options(config, existing_packages))
 
+
+def lock_key(config):
+    return f"{config.hosting.apt_prefix}/.publish.lock"
+
+
+def plan(context):
+    config = context.config
+    layout = Layout(config)
+    result = Plan("apt")
     debs = find_debs(config)
-    print(f"Found {len(debs)} package(s):")
-    for deb in debs:
-        print(f"  {deb.name}")
+    packages = {f"{layout.pool}/{deb.name}": deb for deb in debs}
+    marker = release_marker_key(layout.prefix, layout.package_name, layout.version)
+    existing = set(context.bucket.list(layout.prefix))
+    gpg_key = signing_key(context, result)
+    name = f"{layout.package_name} {layout.version}"
+    if result.blockers or not plan_release(context, result, existing, packages, marker, name):
+        return result
 
-    with ExitStack() as cleanup:
-        repo = Path(tempfile.mkdtemp(prefix=f"{package_name}-apt-"))
-        if mode is not Mode.DRY_RUN:
-            cleanup.callback(shutil.rmtree, repo, ignore_errors=True)
-        bucket = None
-        existing = {}
-        existing_package_keys = []
-        current_package_keys = {f"{prefix}/{pool}/{deb.name}" for deb in debs}
-        if mode is Mode.PUBLISH:
-            bucket = Bucket.from_env()
-            cleanup.callback(bucket.lock(f"{prefix}/.publish.lock"))
-            existing_package_keys = bucket.list(f"{prefix}/{pool}", suffix=".deb")
-            markers = bucket.list(f"{prefix}/.published/{package_name}", suffix=".published")
-            reject_published_release(
-                existing_package_keys + markers,
-                current_package_keys | {release_marker_key(prefix, package_name, version)},
-                package_name,
-                version,
-            )
-            print("Reading existing shared package indexes ...")
-            existing_dir = Path(tempfile.mkdtemp(prefix=f"{package_name}-apt-existing-"))
-            cleanup.callback(shutil.rmtree, existing_dir, ignore_errors=True)
-            existing = load_existing_packages(bucket, prefix, suite, component, archs, existing_dir)
+    indexes = context.workdir / "existing"
+    indexes.mkdir()
+    existing_packages = load_existing_packages(
+        context.bucket, layout.prefix, layout.suite, layout.component, layout.archs, indexes
+    )
+    repo = context.workdir / "repo"
+    manifest = stage(config, repo, existing_packages)
+    if gpg_key:
+        release = confined_path(repo, f"{layout.prefix}/dists/{layout.suite}/Release")
+        sign_release(release, gpg_key, os.environ.get("GPG_PASSPHRASE"))
+        signer_from_env().verify(release.with_name("Release.gpg"), release)
+        export_public_key(gpg_key, repo / layout.prefix / "pubkey.gpg")
+        manifest |= {
+            f"{layout.prefix}/dists/{layout.suite}/Release.gpg",
+            f"{layout.prefix}/dists/{layout.suite}/InRelease",
+            f"{layout.prefix}/pubkey.gpg",
+        }
 
-        print(f"\nBuilding apt repository in {repo} ...")
-        manifest = prepare_repository(
-            "apt",
-            image,
-            repo,
-            debs,
-            dict(
-                prefix=prefix,
-                component=component,
-                suite=suite,
-                archs=archs,
-                package_name=package_name,
-                origin=hosting.apt.origin,
-                label=hosting.apt.label,
-                existing_packages=existing,
-            ),
-        )
+    result.actions += tree_uploads(
+        repo,
+        manifest,
+        existing,
+        order=upload_order,
+        headers=upload_headers,
+        immutable=lambda key: "pool" in key.parts,
+    )
+    old = sorted(key for key in existing if key.startswith(f"{layout.pool}/") and key.endswith(".deb"))
+    result.actions += [Delete(key) for key in old if key not in packages]
+    result.actions.append(marker_upload(context, marker, name))
+    return result
 
-        if mode is Mode.SERVE:
-            serve(
-                repo,
-                lambda port: [
-                    "docker run --network=host --rm -it debian:bookworm bash",
-                    "# inside the container:",
-                    f"echo 'deb [trusted=yes] http://localhost:{port}/{prefix} {suite} {component}' \\",
-                    f"  > /etc/apt/sources.list.d/{package_name}.list",
-                    f"apt update && apt install {package_name}",
-                ],
-            )
-            return
 
-        if gpg_key:
-            release = confined_path(repo, f"{prefix}/dists/{suite}/Release")
-            sign_release(release, gpg_key, os.environ.get("GPG_PASSPHRASE"))
-            signer.verify(release.with_name("Release.gpg"), release)
-            export_public_key(gpg_key, repo / prefix / "pubkey.gpg")
-            manifest |= {
-                f"{prefix}/dists/{suite}/Release.gpg",
-                f"{prefix}/dists/{suite}/InRelease",
-                f"{prefix}/pubkey.gpg",
-            }
-        else:
-            print("note: GPG_KEY_ID not set; repository is unsigned", file=sys.stderr)
-
-        if mode is Mode.DRY_RUN:
-            print(f"Dry run; nothing uploaded. Repository: {repo}")
-            return
-
-        print("Uploading ...")
-        bucket.upload_tree(repo, allowed_keys=manifest, order=upload_order, headers=upload_headers)
-        stale = sorted(set(existing_package_keys) - current_package_keys)
-        if stale:
-            print(f"Removing {len(stale)} old {package_name} package(s) ...")
-            bucket.delete(stale)
-        write_release_marker(bucket, prefix, package_name, version)
-    print(f"\nRepository published for {package_name} {version} ({suite}).")
+def serve_repository(config, workdir):
+    """Serve this release alone, unsigned, for local install tests."""
+    layout = Layout(config)
+    stage(config, workdir / "repo", {})
+    serve(
+        workdir / "repo",
+        lambda port: [
+            "docker run --network=host --rm -it debian:bookworm bash",
+            "# inside the container:",
+            f"echo 'deb [trusted=yes] http://localhost:{port}/{layout.prefix} {layout.suite} {layout.component}' \\",
+            f"  > /etc/apt/sources.list.d/{layout.package_name}.list",
+            f"apt update && apt install {layout.package_name}",
+        ],
+    )

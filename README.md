@@ -108,18 +108,39 @@ declared artifact to be present before uploading. Optional `platform` and
 ## Publish
 
 ```sh
-yesb --env FILE publish TARGET...     # direct apt rpm docker aur homebrew
-yesb --env FILE publish --all         # every configured target
+yesb --env FILE plan TARGET...        # direct apt rpm docker aur homebrew
+yesb --env FILE plan --all            # every configured target
+yesb --env FILE publish --all
 ```
 
-Targets publish in that order, so direct downloads exist before the AUR and
-Homebrew recipes that reference them. `publish` without targets or `--all` is
+`plan` reads what is already published and prints what `publish` would change.
+It writes nothing remotely. `publish` takes each target's lock, plans it again,
+prints the plan, and applies it without prompting.
+
+```text
+apt
+  + apt/pool/main/m/myapp/myapp_1.2.4_amd64.deb
+  ~ apt/dists/stable/InRelease
+  - apt/pool/main/m/myapp/myapp_1.2.3_amd64.deb
+aur
+  ~ myapp-bin 1.2.3 -> 1.2.4
+```
+
+`+` adds, `~` replaces, `-` deletes, and `!` blocks publishing. `-v` also lists
+unchanged objects (`=`). `plan` exits 0 when nothing would change, 2 when
+something would, and 1 on a blocker or error. A target that is already
+published plans no changes, so rerunning `publish --all` after a failure
+resumes at the first incomplete target.
+
+Targets run in the order above, so direct downloads exist before the AUR and
+Homebrew recipes that reference them. Naming no target and omitting `--all` is
 an error. `--env FILE` loads `KEY=VALUE` lines; variables already set win.
 `yesb -C DIR` runs against another project directory.
 
 `direct` uploads every declared artifact under `release_prefix`, regardless of
-operating system or file type, with a `.sha256` beside it. Existing versioned
-objects are skipped.
+operating system or file type, with a `.sha256` beside it. Published files are
+immutable: an existing file is kept when its published checksum matches, and
+blocks the plan when it differs.
 
 ### Docker image
 
@@ -144,7 +165,7 @@ The image is published as `yourorg/myapp:<version>`. Set
 `publish_latest = true` to also move the `latest` tag to this release. Use
 `target` when the runtime image is a named stage in a shared Dockerfile.
 
-`yesb publish docker --dry-run` prints the Buildx command without publishing.
+`yesb plan docker` shows the tags to push; an existing version tag is kept.
 
 ### Homebrew tap
 
@@ -181,11 +202,10 @@ using standard Homebrew installation methods such as `man1`, `share`, or
 artifacts.
 Users can install the formula with `brew install yourorg/tap/myapp`.
 
-To inspect repositories without publishing them:
+To install-test the current release from a local repository:
 
 ```sh
-yesb publish apt rpm --dry-run
-yesb serve apt                         # or rpm; serves on port 8080 for install tests
+yesb serve apt                         # or rpm; serves on port 8080
 ```
 
 ### AUR package alternatives

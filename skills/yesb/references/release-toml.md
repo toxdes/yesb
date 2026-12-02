@@ -70,7 +70,7 @@ The publisher always pushes `<image>:<project version>`. When
 `publish_latest = true`, it also pushes `<image>:latest`, moving that mutable
 alias to the current release. Registry credentials are not stored in the
 manifest and must already be configured with Docker. Run
-`yesb publish docker --dry-run` to print the command without publishing.
+`yesb plan docker` to show the tags without publishing.
 
 The runtime Dockerfile and its contents remain project-specific. This section
 does not change the packaging Dockerfile used by `yesb build`.

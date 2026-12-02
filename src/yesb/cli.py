@@ -3,6 +3,7 @@
 import argparse
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from yesb import __version__, cloudflare
@@ -10,8 +11,7 @@ from yesb.build import build
 from yesb.config import ConfigError, load_config
 from yesb.env import load_env_file
 from yesb.process import check_tools
-from yesb.publish import TARGET_NAMES, TARGETS, Options, apt, rpm
-from yesb.publish.repository import Mode
+from yesb.publish import TARGET_NAMES, TARGETS, apt, execute, rpm
 
 
 def _config(args):
@@ -35,29 +35,37 @@ def _build(args):
     build(_config(args), include_appimage=args.include_appimage)
 
 
-def _publish(args):
+def _selected(args, config):
     if bool(args.targets) == args.all:
         args.parser.error("specify TARGET... or --all")
-    config = _config(args)
     selected = [
         target for target in TARGETS if (target.configured(config) if args.all else target.name in args.targets)
     ]
     unconfigured = [target.name for target in selected if not target.configured(config)]
     if unconfigured:
         raise RuntimeError(f"not configured in release.toml: {' '.join(unconfigured)}")
-    if args.dry_run:
-        unsupported = [target.name for target in selected if not target.supports_dry_run]
-        if unsupported:
-            raise RuntimeError(f"--dry-run is not supported by: {' '.join(unsupported)}")
-    options = Options(dry_run=args.dry_run, allow_unsigned=args.allow_unsigned)
-    for target in selected:
-        print(f"\n== {target.name}")
-        target.publish(config, options)
+    return selected
+
+
+def _plan(args):
+    config = _config(args)
+    plans = execute(
+        config, _selected(args, config), publish=False, allow_unsigned=args.allow_unsigned, verbose=args.verbose
+    )
+    if any(plan.blockers for plan in plans):
+        return 1
+    return 2 if any(plan.changed for plan in plans) else 0
+
+
+def _publish(args):
+    config = _config(args)
+    execute(config, _selected(args, config), publish=True, allow_unsigned=args.allow_unsigned, verbose=args.verbose)
 
 
 def _serve(args):
     module = {"apt": apt, "rpm": rpm}[args.repository]
-    module.publish(_config(args), Mode.SERVE)
+    with tempfile.TemporaryDirectory(prefix=f"yesb-serve-{args.repository}-") as workdir:
+        module.serve_repository(_config(args), Path(workdir))
 
 
 def _cache_purge(args):
@@ -82,16 +90,18 @@ def parser():
     command.add_argument("--include-appimage", action="store_true", help="also build AppImages")
     command.set_defaults(handler=_build)
 
-    command = commands.add_parser(
-        "publish",
-        help="publish configured targets",
-        epilog=f"targets, in publication order: {' '.join(TARGET_NAMES)}",
-    )
-    command.add_argument("targets", nargs="*", metavar="TARGET", choices=TARGET_NAMES, help="target to publish")
-    command.add_argument("--all", action="store_true", help="publish every configured target")
-    command.add_argument("--dry-run", action="store_true", help="prepare output; upload nothing")
-    command.add_argument("--allow-unsigned", action="store_true", help="publish repositories without signatures")
-    command.set_defaults(handler=_publish, parser=command)
+    for name, help, handler in (
+        ("plan", "show what publishing would change; exit 2 when it would change something", _plan),
+        ("publish", "publish targets, printing each plan before applying it", _publish),
+    ):
+        command = commands.add_parser(
+            name, help=help, epilog=f"targets, in publication order: {' '.join(TARGET_NAMES)}"
+        )
+        command.add_argument("targets", nargs="*", metavar="TARGET", choices=TARGET_NAMES, help="target name")
+        command.add_argument("--all", action="store_true", help="every configured target")
+        command.add_argument("--allow-unsigned", action="store_true", help="allow repositories without signatures")
+        command.add_argument("-v", "--verbose", action="store_true", help="also list unchanged objects")
+        command.set_defaults(handler=handler, parser=command)
 
     command = commands.add_parser("serve", help="serve a repository locally for install tests")
     command.add_argument("repository", choices=("apt", "rpm"))
