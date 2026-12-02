@@ -94,7 +94,8 @@ yesb plan apt rpm                      # exit 0: no changes, 2: changes, 1: bloc
 
 Use `yesb serve apt` or `yesb serve rpm` when the user wants to install-test a temporary local
 repository. APT and RPM validation need Docker plus host GPG when signing.
-Configure `[deb].helper_image` and `[rpm].helper_image` with published SHA-256-pinned
+Add `[hosting.apt]` or `[hosting.rpm]` to publish that repository, and configure
+`[deb].helper_image` and `[rpm].helper_image` with published SHA-256-pinned
 Debian/Fedora helpers. AUR publishing needs Git/SSH and its pinned
 `[aur].srcinfo_helper_image`.
 

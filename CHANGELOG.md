@@ -20,7 +20,8 @@
 - Debs no longer repeat the synopsis as the extended description. Set `[project].long_description` to add one.
 - Debs and RPMs that ship `/usr/lib/sysusers.d` or `/usr/lib/tmpfiles.d` files run `systemd-sysusers` and `systemd-tmpfiles --create` after install. A project `postinst` or RPM `post` script must start with `#!/bin/sh`.
 - Man and info pages are installed gzip-compressed, as `<page>.gz`.
-- `yesb lint` needs helper images built from this version's `docker/*-helper.Dockerfile`, which add lintian, rpmlint, and namcap. Rebuild them and update `[deb].helper_image`, `[rpm].helper_image`, and `[aur].srcinfo_helper_image`. Setting `[deb].helper_image` or `[rpm].helper_image` also enables the `apt` or `rpm` publish target.
+- `yesb lint` needs helper images built from this version's `docker/*-helper.Dockerfile`, which add lintian, rpmlint, and namcap. Rebuild them and update `[deb].helper_image`, `[rpm].helper_image`, and `[aur].srcinfo_helper_image`.
+- `[hosting.apt]` and `[hosting.rpm]` turn on the `apt` and `rpm` publish targets; a helper image no longer does. Add the section for each repository the project publishes. Move `[hosting].apt_prefix` and `rpm_prefix` to `prefix` in those sections. `yesb serve` needs the same section.
 - `--serve` is `yesb serve apt|rpm`; `--project-root` is `yesb -C DIR`; `cf_purge_cache.py` is `yesb cache purge|ttl`.
 
 ### Changed

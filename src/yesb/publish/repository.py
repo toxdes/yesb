@@ -8,12 +8,6 @@ from yesb.process import check_tools
 from yesb.storage import IMMUTABLE
 
 
-def require_helper_image(image, key):
-    if image is None:
-        raise RuntimeError(f"{key}: required to publish; pin a Yesb helper image by sha256 digest")
-    return image
-
-
 def signing_key(context, plan):
     """Return GPG_KEY_ID, blocking the plan when it is unset and unsigned output is not allowed."""
     key = os.environ.get("GPG_KEY_ID")

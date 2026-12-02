@@ -21,7 +21,13 @@ maintainer = "Example <example@example.com>"
 license = "MIT"
 
 [deb]
+helper_image = "example/apt-helper@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
 [rpm]
+helper_image = "example/rpm-helper@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[hosting.apt]
+[hosting.rpm]
 """
 
 
@@ -31,7 +37,7 @@ class UserContractTests(unittest.TestCase):
 
     def test_repository_locations(self):
         hosting = self.config.hosting
-        self.assertEqual((hosting.apt_prefix, hosting.rpm_prefix, hosting.release_prefix), ("apt", "rpm", "releases"))
+        self.assertEqual((hosting.apt.prefix, hosting.rpm.prefix, hosting.release_prefix), ("apt", "rpm", "releases"))
         self.assertEqual(apt.Layout(self.config).pool, "apt/pool/main/e/example")
 
     def test_apt_release_identity(self):

@@ -214,14 +214,16 @@ architectures follow `[build].platforms`. RPM artifacts are named
 [hosting]
 public_base_url = "https://packages.example.com"
 release_prefix = "releases"     # default
-apt_prefix = "apt"              # default
-rpm_prefix = "rpm"              # default
 
-[hosting.apt]
+[hosting.apt]                   # publish an APT repository; requires [deb]
+prefix = "apt"                  # default
 suite = "stable"                # default
 component = "main"              # default
 origin = "myapp"                # defaults to project.id
 label = "My App"                # defaults to project.name or project.id
+
+[hosting.rpm]                   # publish an RPM repository; requires [rpm]
+prefix = "rpm"                  # default
 
 [hosting.aur]
 host = "aur.archlinux.org"       # default

@@ -160,10 +160,20 @@ class Downloads:
 
 @dataclass(frozen=True)
 class AptHosting:
+    """[hosting.apt]: publish an APT repository below prefix."""
+
+    prefix: str
     suite: str
     component: str
     origin: str
     label: str
+
+
+@dataclass(frozen=True)
+class RpmHosting:
+    """[hosting.rpm]: publish an RPM repository below prefix."""
+
+    prefix: str
 
 
 @dataclass(frozen=True)
@@ -177,9 +187,8 @@ class AurHosting:
 class Hosting:
     public_base_url: str | None
     release_prefix: str
-    apt_prefix: str
-    rpm_prefix: str
-    apt: AptHosting
+    apt: AptHosting | None
+    rpm: RpmHosting | None
     aur: AurHosting
 
 

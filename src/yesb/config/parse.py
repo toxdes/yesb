@@ -35,6 +35,7 @@ from yesb.config.model import (
     Package,
     Project,
     Rpm,
+    RpmHosting,
 )
 from yesb.paths import safe_object_path
 
@@ -432,27 +433,34 @@ class _Parser:
         url = table.str("public_base_url")
         if isinstance(url, str) and not url.startswith("https://"):
             url = table.fail("public_base_url", "must be an https:// URL")
-        apt = table.table("apt") or _Table({}, "hosting.apt", self.problems)
+        for legacy in ("apt_prefix", "rpm_prefix"):
+            if table.has(legacy):
+                table.read.add(legacy)
+                table.fail(legacy, f"replaced by [hosting.{legacy[:3]}] prefix = ...")
+        apt = table.table("apt")
+        rpm = table.table("rpm")
         aur = table.table("aur") or _Table({}, "hosting.aur", self.problems)
         hosting = Hosting(
             public_base_url=url,
             release_prefix=self.object_prefix(table, "release_prefix", "releases"),
-            apt_prefix=self.object_prefix(table, "apt_prefix", "apt"),
-            rpm_prefix=self.object_prefix(table, "rpm_prefix", "rpm"),
-            apt=AptHosting(
+            apt=apt
+            and AptHosting(
+                prefix=self.object_prefix(apt, "prefix", "apt"),
                 suite=apt.str("suite", "stable", pattern=SAFE_IDENTIFIER),
                 component=apt.str("component", "main", pattern=SAFE_IDENTIFIER),
                 origin=_single_line(apt, "origin", project.id),
                 label=_single_line(apt, "label", project.name),
             ),
+            rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm")),
             aur=AurHosting(
                 host=aur.str("host", "aur.archlinux.org", pattern=re.compile(r"[A-Za-z0-9.-]+")),
                 ssh_user=aur.str("ssh_user", "aur", pattern=re.compile(r"[A-Za-z0-9_-]+")),
                 maintainer=aur.str("maintainer", project.maintainer),
             ),
         )
-        apt.close()
-        aur.close()
+        for section in (apt, rpm, aur):
+            if section is not None:
+                section.close()
         table.close()
         return hosting
 
@@ -635,6 +643,12 @@ def parse_config(data, root, path="release.toml"):
     docker = section("docker", parser.docker)
     top.close()
     _check_references(problems, artifacts, direct, downloads, aur, homebrew)
+    for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm")):
+        if getattr(hosting, repository) is not None:
+            if format_section is None:
+                problems.append(f"hosting.{repository}: requires [{format}]")
+            elif format_section.helper_image is None:
+                problems.append(f"{format}.helper_image: required by [hosting.{repository}]")
 
     if deb or rpm:
         for name in ("description", "maintainer", "license"):

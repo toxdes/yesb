@@ -12,7 +12,6 @@ from yesb.publish.repository import (
     marker_upload,
     plan_release,
     release_marker_key,
-    require_helper_image,
     serve,
     signing_key,
 )
@@ -78,11 +77,11 @@ def stage(config, repo, existing_package_keys, existing_metadata):
     print(f"Building RPM repository in {repo} ...")
     return prepare_repository(
         "rpm",
-        require_helper_image(config.rpm.helper_image, "rpm.helper_image"),
+        config.rpm.helper_image,
         repo,
         find_rpms(config),
         dict(
-            prefix=config.hosting.rpm_prefix,
+            prefix=config.hosting.rpm.prefix,
             package_name=config.rpm.package_name,
             existing_package_keys=existing_package_keys,
         ),
@@ -92,14 +91,14 @@ def stage(config, repo, existing_package_keys, existing_metadata):
 
 
 def lock_key(config):
-    return f"{config.hosting.rpm_prefix}/.publish.lock"
+    return f"{config.hosting.rpm.prefix}/.publish.lock"
 
 
 def plan(context):
     config = context.config
     if config.rpm is None:
         raise RuntimeError("rpm: add an [rpm] section")
-    prefix, package_name, version = config.hosting.rpm_prefix, config.rpm.package_name, config.project.version
+    prefix, package_name, version = config.hosting.rpm.prefix, config.rpm.package_name, config.project.version
     result = Plan("rpm")
     packages = {f"{prefix}/{path.name}": path for path in find_rpms(config)}
     marker = release_marker_key(prefix, package_name, version)
@@ -138,8 +137,10 @@ def plan(context):
 
 def serve_repository(config, workdir):
     """Serve this release alone for local install tests."""
+    if config.hosting.rpm is None:
+        raise RuntimeError("hosting.rpm: required for an RPM repository")
     stage(config, workdir / "repo", [], None)
-    prefix, package_name = config.hosting.rpm_prefix, config.rpm.package_name
+    prefix, package_name = config.hosting.rpm.prefix, config.rpm.package_name
     serve(
         workdir / "repo",
         lambda port: [

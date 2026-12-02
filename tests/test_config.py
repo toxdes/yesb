@@ -4,6 +4,7 @@ from support import Project
 
 from yesb import __version__
 from yesb.config import Arch, ConfigError
+from yesb.publish import TARGETS
 
 PACKAGES = """
 description = "An example"
@@ -120,10 +121,23 @@ reason = "y"
 
         self.assertEqual(problems, ["project.long_description: must not contain tabs or control characters"])
 
+    def test_repository_sections_select_publish_targets(self):
+        image = '"example/helper@sha256:' + "a" * 64 + '"'
+        config = Project(self, PACKAGES.replace("[deb]\n", f"[deb]\nhelper_image = {image}\n")).config()
+
+        self.assertEqual([target.name for target in TARGETS if target.configured(config)], [])
+
+        problems = self.problems(PACKAGES + '\n[hosting]\napt_prefix = "apt"\n\n[hosting.apt]\n\n[hosting.rpm]\n')
+
+        self.assertIn('hosting.apt_prefix: replaced by [hosting.apt] prefix = ...', problems)
+        self.assertIn("deb.helper_image: required by [hosting.apt]", problems)
+        self.assertIn("rpm.helper_image: required by [hosting.rpm]", problems)
+        self.assertEqual(self.problems("\n[hosting.rpm]\n"), ["hosting.rpm: requires [rpm]"])
+
     def test_rejects_unknown_nested_keys(self):
         problems = self.problems('\n[hosting.apt]\nsuit = "stable"\n')
 
-        self.assertEqual(problems, ["hosting.apt.suit: unknown key (did you mean 'suite'?)"])
+        self.assertIn("hosting.apt.suit: unknown key (did you mean 'suite'?)", problems)
 
     def test_requires_matching_yesb_pin(self):
         project = Project(self, "")

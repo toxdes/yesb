@@ -21,8 +21,8 @@ class Target:
 # Direct downloads precede AUR and Homebrew, whose recipes point at them.
 TARGETS = (
     Target("direct", lambda config: config.direct is not None, direct),
-    Target("apt", lambda config: config.deb is not None and config.deb.helper_image is not None, apt),
-    Target("rpm", lambda config: config.rpm is not None and config.rpm.helper_image is not None, rpm),
+    Target("apt", lambda config: config.hosting.apt is not None, apt),
+    Target("rpm", lambda config: config.hosting.rpm is not None, rpm),
     Target("docker", lambda config: config.docker is not None, docker),
     Target("aur", lambda config: config.aur is not None, aur),
     Target("homebrew", lambda config: config.homebrew is not None, homebrew),

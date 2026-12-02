@@ -65,6 +65,9 @@ from = "direct"                         # recipes download from direct
 
 [hosting]
 public_base_url = "https://packages.example.com"
+
+[hosting.apt]                           # publish an APT repository
+[hosting.rpm]                           # publish an RPM repository
 ```
 
 The `yesb` line pins the tool: any other Yesb version refuses to run and prints
@@ -272,7 +275,9 @@ conflicts = ["myapp", "old-app"]
 
 ### APT and RPM helpers
 
-Configure `[deb].helper_image` and `[rpm].helper_image` with published image
+`[hosting.apt]` and `[hosting.rpm]` turn on the `apt` and `rpm` publish
+targets. Each needs its package section and helper image: configure
+`[deb].helper_image` and `[rpm].helper_image` with published image
 references pinned by SHA-256 digest. APT runs only its Debian helper; RPM runs
 only its Fedora helper. `yesb lint` runs lintian and rpmlint in the same
 helpers. Builds, direct uploads, Homebrew and Docker-image publication do not

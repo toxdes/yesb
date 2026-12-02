@@ -12,7 +12,6 @@ from yesb.publish.repository import (
     marker_upload,
     plan_release,
     release_marker_key,
-    require_helper_image,
     serve,
     signing_key,
 )
@@ -74,10 +73,10 @@ class Layout:
     """Where this project's packages live in the shared repository."""
 
     def __init__(self, config):
-        if config.deb is None:
-            raise RuntimeError("apt: add a [deb] section")
-        hosting = config.hosting
-        self.prefix, self.suite, self.component = hosting.apt_prefix, hosting.apt.suite, hosting.apt.component
+        apt = config.hosting.apt
+        if apt is None:
+            raise RuntimeError("hosting.apt: required for an APT repository")
+        self.prefix, self.suite, self.component = apt.prefix, apt.suite, apt.component
         self.package_name = config.deb.package_name
         self.version = config.project.version
         self.archs = tuple(arch.deb for arch in config.build.archs)
@@ -104,12 +103,11 @@ def stage(config, repo, existing_packages):
     check_tools("docker")
     repo.mkdir()
     print(f"Building apt repository in {repo} ...")
-    image = require_helper_image(config.deb.helper_image, "deb.helper_image")
-    return prepare_repository("apt", image, repo, find_debs(config), repository_options(config, existing_packages))
+    return prepare_repository("apt", config.deb.helper_image, repo, find_debs(config), repository_options(config, existing_packages))
 
 
 def lock_key(config):
-    return f"{config.hosting.apt_prefix}/.publish.lock"
+    return f"{config.hosting.apt.prefix}/.publish.lock"
 
 
 def plan(context):
