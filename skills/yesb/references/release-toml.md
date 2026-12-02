@@ -141,6 +141,13 @@ desktop = "packaging/myapp.desktop"
 
 Each asset entry requires `source` and `dest`; `mode` defaults to `0o644`.
 
+Packaged files are owned by `root:root`. To run a service as its own user,
+ship a `sysusers.d` file to `/usr/lib/sysusers.d/` and a `tmpfiles.d` file
+that creates its directories to `/usr/lib/tmpfiles.d/`. RPM and pacman apply
+them on install through systemd triggers; for debs, yesb generates a
+`postinst` that runs `systemd-sysusers` and `systemd-tmpfiles --create` and
+adds the matching systemd dependencies.
+
 ## Debian and RPM
 
 ```toml

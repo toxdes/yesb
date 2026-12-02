@@ -50,7 +50,33 @@ class PackageSpecTests(unittest.TestCase):
             spec["archive"]["assets"],
             [{"source": "docs/example.1", "dest": "/usr/share/man/man1/example.1", "mode": 0o644}],
         )
+        self.assertIsNone(spec["deb"]["postinst"])
         json.dumps(spec)
+
+    def test_deb_applies_shipped_sysusers_and_tmpfiles(self):
+        config = PACKAGES.replace(
+            "[deb]",
+            """[[package.deb.assets]]
+source = "packaging/sysusers.conf"
+dest = "/usr/lib/sysusers.d/example.conf"
+
+[[package.deb.assets]]
+source = "packaging/tmpfiles.conf"
+dest = "/usr/lib/tmpfiles.d/example.conf"
+
+[deb]
+depends = ["libc6"]
+""",
+        )
+        deb = package_spec(Project(self, config).config())["deb"]
+
+        self.assertEqual(
+            deb["depends"],
+            ["libc6", "systemd | systemd-standalone-sysusers | systemd-sysusers", "systemd | systemd-standalone-tmpfiles"],
+        )
+        self.assertIn('\n    systemd-sysusers ${DPKG_ROOT:+--root="$DPKG_ROOT"}\n', deb["postinst"])
+        self.assertIn('systemd-tmpfiles ${DPKG_ROOT:+--root="$DPKG_ROOT"} --create example.conf\n', deb["postinst"])
+        self.assertLess(deb["postinst"].index("systemd-sysusers"), deb["postinst"].index("systemd-tmpfiles"))
 
     def test_packager_writes_the_archive_named_by_the_spec(self):
         project = Project(self, PACKAGES, files={"example": "#!/bin/sh\n", "docs/example.1": ".TH EXAMPLE 1\n"})

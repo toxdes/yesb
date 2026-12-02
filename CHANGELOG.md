@@ -18,12 +18,14 @@
 
 ### Changed
 
+- Debs that ship `/usr/lib/sysusers.d` or `/usr/lib/tmpfiles.d` files get a `postinst` that applies them, and depend on systemd's providers for those tools.
 - Configuration is validated once, and every problem is reported together.
 - Helper images run Yesb from `src/yesb`; build them with `docker/*-helper.Dockerfile` from the repository root.
 - The Cloudflare commands use the standard library; `requests` is no longer needed.
 
 ### Fixed
 
+- Debs and archives are owned by `root:root` regardless of the user that runs the packaging stage.
 - `yesb serve rpm` names the repository after the package instead of a fixed name.
 
 - APT and RPM publishers prepare repositories in pinned Debian and Fedora helpers.

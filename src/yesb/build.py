@@ -2,13 +2,46 @@
 
 import hashlib
 import json
+import shlex
 import shutil
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from yesb.process import git_revision, require_buildx, run
 
 PACKAGER = Path(__file__).with_name("package.py")
+SYSUSERS_DIR = PurePosixPath("/usr/lib/sysusers.d")
+TMPFILES_DIR = PurePosixPath("/usr/lib/tmpfiles.d")
+SYSUSERS_DEPENDS = "systemd | systemd-standalone-sysusers | systemd-sysusers"
+TMPFILES_DEPENDS = "systemd | systemd-standalone-tmpfiles"
+
+
+def deb_postinst(assets):
+    """Return the postinst that applies shipped sysusers.d and tmpfiles.d files, and its dependencies.
+
+    RPM and pacman apply these files through systemd file triggers; dpkg has none.
+    """
+    sysusers = any(asset.dest.parent == SYSUSERS_DIR for asset in assets)
+    tmpfiles = sorted(shlex.quote(asset.dest.name) for asset in assets if asset.dest.parent == TMPFILES_DIR)
+    commands, depends = [], []
+    if sysusers:
+        commands.append('systemd-sysusers ${DPKG_ROOT:+--root="$DPKG_ROOT"}')
+        depends.append(SYSUSERS_DEPENDS)
+    if tmpfiles:
+        commands.append(f'systemd-tmpfiles ${{DPKG_ROOT:+--root="$DPKG_ROOT"}} --create {" ".join(tmpfiles)}')
+        depends.append(TMPFILES_DEPENDS)
+    if not commands:
+        return None, depends
+    body = "\n".join(f"    {command}" for command in commands)
+    script = f'''#!/bin/sh
+set -e
+case "$1" in
+configure|abort-upgrade|abort-deconfigure|abort-remove)
+{body}
+    ;;
+esac
+'''
+    return script, depends
 
 
 def package_spec(config):
@@ -38,12 +71,14 @@ def package_spec(config):
         "appimage": {"icon": optional(package.appimage_icon), "desktop": optional(package.appimage_desktop)},
     }
     if config.deb:
+        postinst, depends = deb_postinst(package.deb_assets)
         spec["deb"] = {
             "package_name": config.deb.package_name,
-            "depends": list(config.deb.depends),
+            "depends": list(dict.fromkeys([*config.deb.depends, *depends])),
             "section": config.deb.section,
             "priority": config.deb.priority,
             "assets": assets(package.deb_assets),
+            "postinst": postinst,
         }
     if config.rpm:
         spec["rpm"] = {

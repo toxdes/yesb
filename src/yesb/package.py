@@ -57,8 +57,12 @@ def build_deb(spec, arch, pkg):
         fields.append(f"Depends: {', '.join(deb['depends'])}")
     fields += [f"Description: {spec['description']}", f" {spec['description']}", ""]
     (pkg / "DEBIAN/control").write_text("\n".join(fields))
+    if deb["postinst"]:
+        postinst = pkg / "DEBIAN/postinst"
+        postinst.write_text(deb["postinst"])
+        postinst.chmod(0o755)
     destination = OUT / arch["files"]["deb"]
-    subprocess.run(["dpkg-deb", "--build", str(pkg), str(destination)], check=True)
+    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(pkg), str(destination)], check=True)
     print(f"  -> {destination}")
 
 
@@ -112,7 +116,9 @@ def build_tar(spec, arch, pkg):
     install_binary(pkg, spec)
     install_assets(pkg, spec["archive"]["assets"])
     destination = OUT / arch["files"]["tar"]
-    subprocess.run(["tar", "-czf", str(destination), "-C", str(pkg), "."], check=True)
+    subprocess.run(
+        ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", str(destination), "-C", str(pkg), "."], check=True
+    )
     print(f"  -> {destination}")
 
 
