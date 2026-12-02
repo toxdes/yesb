@@ -11,7 +11,6 @@ from pathlib import Path
 
 from support import Project
 
-from yesb.config import Arch
 from yesb.publish import apt
 from yesb.repo.apt import build_release
 
@@ -59,8 +58,8 @@ class UserContractTests(unittest.TestCase):
 
     def test_package_names(self):
         self.assertEqual((self.config.deb.package_name, self.config.rpm.package_name), ("example", "example"))
-        files = self.config.package_files(Arch.AMD64)
-        self.assertEqual((files.deb, files.rpm), ("example_1.2.3_amd64.deb", "example-1.2.3-1.x86_64.rpm"))
+        files = (self.config.artifacts["deb.amd64"].file, self.config.artifacts["rpm.amd64"].file)
+        self.assertEqual(files, ("example_1.2.3_amd64.deb", "example-1.2.3-1.x86_64.rpm"))
 
 
 if __name__ == "__main__":

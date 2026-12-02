@@ -1,4 +1,4 @@
-"""Write .deb, .rpm, .tar.gz, and optionally AppImage packages for one architecture.
+"""Write the .deb, .rpm, .tar.gz, and AppImage packages listed for one architecture.
 
 Runs inside the project's packaging stage with only the Python standard
 library. Reads package-spec.json, written by `yesb build`, from this file's
@@ -111,7 +111,7 @@ install -m755 {source(binary)} %{{buildroot}}/usr/bin/{binary}
 def build_tar(spec, arch, pkg):
     install_binary(pkg, spec)
     install_assets(pkg, spec["archive"]["assets"])
-    destination = OUT / arch["files"]["archive"]
+    destination = OUT / arch["files"]["tar"]
     subprocess.run(["tar", "-czf", str(destination), "-C", str(pkg), "."], check=True)
     print(f"  -> {destination}")
 
@@ -198,16 +198,12 @@ def build_appimage(spec, arch, staging):
 def main():
     spec = json.loads(SPEC.read_text())
     target = os.environ.get("TARGETARCH", "amd64")
-    if target not in spec["archs"]:
-        raise SystemExit(f"package.py: unsupported TARGETARCH: {target}")
-    arch = spec["archs"][target]
+    arch = spec["archs"].get(target, {"files": {}})
     OUT.mkdir(parents=True, exist_ok=True)
-    builders = [build_deb, build_rpm, build_tar]
-    if spec["appimage"]["enabled"]:
-        builders.append(build_appimage)
-    for builder in builders:
+    builders = {"deb": build_deb, "rpm": build_rpm, "tar": build_tar, "appimage": build_appimage}
+    for kind in arch["files"]:
         with tempfile.TemporaryDirectory(prefix="yesb-package-") as staging:
-            builder(spec, arch, Path(staging))
+            builders[kind](spec, arch, Path(staging))
     print("Done.")
 
 

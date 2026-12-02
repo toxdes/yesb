@@ -11,6 +11,9 @@
 - `yesb publish` requires named targets or `--all` and publishes in dependency order. `yesb publish aur` publishes every configured variant; set `[aur].binary = true` for the `-bin` package. `--type` is removed.
 - `--dry-run` is `yesb plan`, which every target supports. `publish` prints each plan before applying it. Planning needs bucket credentials.
 - A fully published release plans no changes instead of failing, so `publish` can be rerun. A file whose published checksum differs blocks the plan.
+- `[[release.artifacts]]` is replaced by `[artifacts.<id>]` and `[direct].artifacts`. Built packages have fixed IDs such as `deb.amd64` and `tar.arm64`; `platform` and `architecture` metadata are removed.
+- AUR and Homebrew recipes download from `[downloads].from`; `[[homebrew.archives]]` is `[homebrew.archives]` mapping architectures to IDs, without URLs. `yesb publish aur` no longer uploads archives.
+- `yesb build` builds only what is used: debs with `[deb]`, rpms with `[rpm]`, and referenced archives and AppImages. It no longer requires `[deb]` and `[rpm]`. `--include-appimage` is removed; reference an `appimage.<arch>` ID instead.
 - `--serve` is `yesb serve apt|rpm`; `--project-root` is `yesb -C DIR`; `cf_purge_cache.py` is `yesb cache purge|ttl`.
 
 ### Changed

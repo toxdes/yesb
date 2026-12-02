@@ -58,14 +58,19 @@ class AurRelationshipTests(unittest.TestCase):
 class AurRecipeTests(unittest.TestCase):
     def test_binary_recipe_expands_version_and_relationships(self):
         config = Project(
-            self, AUR + 'binary = true\n\n[hosting]\npublic_base_url = "https://packages.example.com"\n'
+            self,
+            AUR
+            + 'binary = true\n\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n'
+            + '\n[direct]\nartifacts = ["tar.amd64", "tar.arm64"]\n\n[downloads]\nfrom = "direct"\n'
+            + '\n[hosting]\npublic_base_url = "https://packages.example.com"\n',
+            files={"dist/example_1.2.3_amd64.tar.gz": "amd64", "dist/example_1.2.3_arm64.tar.gz": "arm64"},
         ).config()
-        archives = {arch: (Path(f"example_1.2.3_{arch}.tar.gz"), "a" * 64) for arch in ("x86_64", "aarch64")}
 
-        pkgbuild = binary_recipe(config, archives, "maintainer")
+        pkgbuild = binary_recipe(config, aur.release_archives(config), "maintainer")
 
         self.assertEqual(sourced(pkgbuild, "provides", "conflicts"), ["example=1.2.3", "example"])
-        self.assertIn("https://packages.example.com/releases/example_${pkgver}_amd64.tar.gz", pkgbuild)
+        self.assertIn("::https://packages.example.com/releases/example_1.2.3_amd64.tar.gz", pkgbuild)
+        self.assertIn("::https://packages.example.com/releases/example_1.2.3_arm64.tar.gz", pkgbuild)
         if shutil.which("makepkg"):
             with tempfile.TemporaryDirectory() as directory:
                 (Path(directory) / "PKGBUILD").write_text(pkgbuild)

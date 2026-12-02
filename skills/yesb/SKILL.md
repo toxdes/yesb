@@ -41,12 +41,11 @@ Never add Yesb to the project's own dependencies (`uv add`, requirements files,
    yesb build
    ```
 
-   Add `--include-appimage` only when the container supplies the AppImage
-   runtime and tools. Use `yesb -C DIR` when invoked elsewhere.
-6. Verify every configured architecture has the expected `.deb`, `.rpm`, and
-   `.tar.gz`, plus matching `.sha256` entries and `SHA256SUMS`. Verify declared
-   generic release artifacts as well; they may be Linux, Windows, macOS, or any
-   other file type.
+   Use `yesb -C DIR` when invoked elsewhere.
+6. Verify `dist/` holds a `.deb` per platform when `[deb]` exists, an `.rpm`
+   per platform when `[rpm]` exists, every referenced `tar.*` and `appimage.*`
+   ID, and every `[artifacts.<id>]` file, plus matching `.sha256` entries and
+   `SHA256SUMS`. Declared files may be Linux, Windows, macOS, or any other type.
    RPM files use `package-version-release.arch.rpm`. Package architectures
    follow `[build].platforms`; supported platforms are `linux/amd64` and
    `linux/arm64`.
@@ -76,7 +75,7 @@ stage, then use a Linux packaging stage that:
 generated `package-spec.json`; the packaging stage needs no copy of
 `release.toml` or the version file.
 
-For AppImage output, run `yesb build --include-appimage` and
+For AppImage output, list an `appimage.<arch>` ID in a destination and
 provide `ldd`, `glib-compile-schemas`, `mksquashfs`, and
 `/usr/local/share/appimage-runtime`. A requested AppImage fails the build when
 the runtime is missing.
@@ -203,6 +202,12 @@ See the README's APT/RPM helper section for protocol limits and image maintenanc
    `yesb check` and fix every reported key: `[deb].architectures` and
    `[hosting.signing]` no longer exist; add `[aur].binary = true` when the
    project publishes a `-bin` package.
+   Convert each `[[release.artifacts]]` entry: a `{project.id}_{version}_<arch>.tar.gz`
+   name becomes the ID `tar.<arch>`; any other file becomes
+   `[artifacts.<id>]` with `file` (formerly `name`) and `source`. List the IDs
+   to upload in `[direct].artifacts`. With AUR `-bin` or Homebrew, add
+   `[downloads] from = "direct"` and change `[[homebrew.archives]]` to
+   `[homebrew.archives]` mapping `x86_64`/`arm64` to IDs.
 4. In the packaging stage, replace copies of `yesb/package.py`,
    `release.toml`, and the version file with
    `COPY --from=yesb / /yesb/` and `RUN python3 /yesb/package.py`. Keep
@@ -214,6 +219,7 @@ See the README's APT/RPM helper section for protocol limits and image maintenanc
    | `./yesb/build_all.py` | `yesb build` |
    | `./yesb/release_<target>.py` | `yesb publish <target>` |
    | `release_<target>.py --dry-run` | `yesb plan <target>` |
+   | `build_all.py --include-appimage` | an `appimage.<arch>` ID in `[direct].artifacts` |
    | `--project-root DIR` | `yesb -C DIR ...` |
    | `release_apt.py --serve` | `yesb serve apt` |
    | `release_aur.py --type ...` | `yesb publish aur` |

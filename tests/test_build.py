@@ -27,15 +27,25 @@ dest = "/usr/share/man/man1/example.1"
 
 [deb]
 [rpm]
+
+[direct]
+artifacts = ["tar.arm64"]
 """
 
 
 class PackageSpecTests(unittest.TestCase):
     def test_spec_carries_resolved_names_and_assets(self):
-        spec = package_spec(Project(self, PACKAGES).config(), include_appimage=False)
+        spec = package_spec(Project(self, PACKAGES).config())
 
         self.assertEqual(spec["version"], "1.2.3")
-        self.assertEqual(spec["archs"]["arm64"]["files"]["rpm"], "example-1.2.3-1.aarch64.rpm")
+        self.assertEqual(
+            spec["archs"]["arm64"]["files"],
+            {
+                "deb": "example_1.2.3_arm64.deb",
+                "rpm": "example-1.2.3-1.aarch64.rpm",
+                "tar": "example_1.2.3_arm64.tar.gz",
+            },
+        )
         self.assertEqual(
             spec["archive"]["assets"],
             [{"source": "docs/example.1", "dest": "/usr/share/man/man1/example.1", "mode": 0o644}],
@@ -44,7 +54,7 @@ class PackageSpecTests(unittest.TestCase):
 
     def test_packager_writes_the_archive_named_by_the_spec(self):
         project = Project(self, PACKAGES, files={"example": "#!/bin/sh\n", "docs/example.1": ".TH EXAMPLE 1\n"})
-        spec = package_spec(project.config(), include_appimage=False)
+        spec = package_spec(project.config())
         with tempfile.TemporaryDirectory() as directory:
             packager = Path(directory) / "packager"
             output = Path(directory) / "output"

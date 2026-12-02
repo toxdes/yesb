@@ -36,10 +36,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.build.output_dir, config.root / "dist")
         self.assertEqual(config.deb.depends, ("libc6",))
         self.assertIsNone(config.aur)
-        files = config.package_files(Arch.ARM64)
-        self.assertEqual(files.deb, "example_1.2.3_arm64.deb")
-        self.assertEqual(files.rpm, "example-1.2.3-2.aarch64.rpm")
-        self.assertEqual(files.archive, "example_1.2.3_arm64.tar.gz")
+        files = {artifact_id: artifact.file for artifact_id, artifact in config.artifacts.items()}
+        self.assertEqual(files["deb.arm64"], "example_1.2.3_arm64.deb")
+        self.assertEqual(files["rpm.arm64"], "example-1.2.3-2.aarch64.rpm")
+        self.assertEqual(files["tar.arm64"], "example_1.2.3_arm64.tar.gz")
+        self.assertEqual(config.artifacts["deb.amd64"].arch, Arch.AMD64)
 
     def test_reports_every_problem_at_once(self):
         problems = self.problems(
@@ -72,12 +73,47 @@ class ConfigTests(unittest.TestCase):
             project.config()
         self.assertIn("yesb: required", caught.exception.problems)
 
-    def test_renders_artifact_names_and_rejects_other_placeholders(self):
-        config = Project(self, '\n[[release.artifacts]]\nname = "example-{version}.zip"\n').config()
-        self.assertEqual(config.artifacts[0].name, "example-1.2.3.zip")
+    def test_renders_artifact_files_and_rejects_other_placeholders(self):
+        config = Project(self, '\n[artifacts.windows]\nfile = "example-{version}.zip"\n').config()
+        self.assertEqual(config.artifacts["windows"].file, "example-1.2.3.zip")
 
-        problems = self.problems('\n[[release.artifacts]]\nname = "example-{arch}.zip"\n')
-        self.assertEqual(problems, ["release.artifacts[0].name: may only contain the {version} placeholder"])
+        problems = self.problems('\n[artifacts.windows]\nfile = "example-{arch}.zip"\n')
+        self.assertEqual(problems, ["artifacts.windows.file: may only contain the {version} placeholder"])
+
+    def test_explains_removed_and_reserved_artifact_forms(self):
+        self.assertEqual(
+            self.problems('\n[[release.artifacts]]\nname = "x.zip"\n'),
+            ["release.artifacts: replaced by [artifacts.<id>] and [direct].artifacts"],
+        )
+        self.assertEqual(
+            self.problems('\n[artifacts]\ndeb = ["*.deb"]\n'),
+            ["artifacts.deb: must be a table with file = ...; pattern lists are removed"],
+        )
+        self.assertEqual(
+            self.problems('\n[artifacts."tar.amd64"]\nfile = "x.tar.gz"\n'),
+            ["artifacts.tar.amd64: IDs starting with deb, rpm, tar, appimage are reserved"],
+        )
+
+    def test_destinations_reference_known_ids(self):
+        problems = self.problems('\n[direct]\nartifacts = ["tar.arm64"]\n')
+        self.assertEqual(problems, ["direct.artifacts: unknown ID 'tar.arm64'; known: appimage.amd64, tar.amd64"])
+
+    def test_recipes_download_only_published_files(self):
+        aur = '\n[aur]\nsrcinfo_helper_image = "example/aur@sha256:' + "a" * 64 + '"\nbinary = true\n'
+        both = '\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n'
+        self.assertEqual(self.problems(aur + both), ["aur.binary: requires [downloads] from = ..."])
+
+        downloads = '\n[downloads]\nfrom = "direct"\n\n[hosting]\npublic_base_url = "https://example.com"\n'
+        problems = self.problems(aur + both + downloads + '\n[direct]\nartifacts = ["tar.amd64"]\n')
+        self.assertEqual(problems, ["aur.binary: [downloads] from = direct does not publish tar.arm64"])
+
+    def test_builds_only_packages_something_uses(self):
+        config = Project(self, PACKAGES + '\n[direct]\nartifacts = ["tar.arm64"]\n').config()
+        self.assertEqual(
+            sorted(artifact.id for artifact in config.built()),
+            ["deb.amd64", "deb.arm64", "rpm.amd64", "rpm.arm64", "tar.arm64"],
+        )
+        self.assertEqual(Project(self, "").config().built(), [])
 
     def test_paths_stay_inside_the_project(self):
         problems = self.problems('\n[build]\noutput_dir = "../dist"\n')
@@ -96,11 +132,10 @@ class ConfigTests(unittest.TestCase):
 
     def test_homebrew_archives_must_name_artifacts(self):
         problems = self.problems(
-            '\n[homebrew]\ntap = "example/tap"\nformula = "example"\n'
-            '[[homebrew.archives]]\nartifact = "missing.zip"\narchitecture = "universal"\nurl = "https://example.com/x.zip"\n'
+            '\n[homebrew]\ntap = "example/tap"\nformula = "example"\narchives = { universal = "missing" }\n'
         )
 
-        self.assertEqual(problems, ["homebrew.archives[0].artifact: must name a [[release.artifacts]] entry"])
+        self.assertIn("homebrew.archives.universal: unknown artifact ID 'missing'", problems)
 
 
 if __name__ == "__main__":

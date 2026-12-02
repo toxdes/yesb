@@ -18,7 +18,7 @@ def context(test, config, bucket):
     return Context(config, workdir.name, bucket=bucket)
 
 
-ZIP = '\n[[release.artifacts]]\nname = "example-{version}.zip"\n'
+ZIP = '\n[artifacts.zip]\nfile = "example-{version}.zip"\n\n[direct]\nartifacts = ["zip"]\n'
 
 
 class DirectTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class DirectTests(unittest.TestCase):
 
     def test_missing_artifact_fails_before_planning(self):
         project = Project(self, ZIP)
-        with self.assertRaisesRegex(RuntimeError, "missing release artifact.*example-1.2.3.zip"):
+        with self.assertRaisesRegex(RuntimeError, "missing from .*dist: example-1.2.3.zip; run yesb build"):
             self.plan(project, MemoryBucket())
 
 
@@ -164,29 +164,29 @@ name = "Example"
 description = "An example command"
 homepage = "https://example.com"
 
-[[release.artifacts]]
-name = "example-{version}-macos-x86_64.zip"
+[artifacts."macos.amd64"]
+file = "example-{version}-macos-x86_64.zip"
 
-[[release.artifacts]]
-name = "example-{version}-macos-arm64.zip"
+[artifacts."macos.arm64"]
+file = "example-{version}-macos-arm64.zip"
+
+[direct]
+artifacts = ["macos.amd64", "macos.arm64"]
+
+[downloads]
+from = "direct"
+
+[hosting]
+public_base_url = "https://downloads.example.com"
 
 [homebrew]
 tap = "example/tap"
 formula = "example"
+archives = { x86_64 = "macos.amd64", arm64 = "macos.arm64" }
 
 [[homebrew.assets]]
 source = "share/man/man1/example.1"
 destination = "man1"
-
-[[homebrew.archives]]
-artifact = "example-{version}-macos-x86_64.zip"
-architecture = "x86_64"
-url = "https://downloads.example.com/example-{version}-macos-x86_64.zip"
-
-[[homebrew.archives]]
-artifact = "example-{version}-macos-arm64.zip"
-architecture = "arm64"
-url = "https://downloads.example.com/example-{version}-macos-arm64.zip"
 """
 
 
@@ -206,7 +206,7 @@ class HomebrewTests(unittest.TestCase):
         self.assertIn("on_arm do", formula)
         self.assertIn('bin.install "example"', formula)
         self.assertIn('man1.install "share/man/man1/example.1"', formula)
-        self.assertIn("https://downloads.example.com/example-1.2.3-macos-arm64.zip", formula)
+        self.assertIn('url "https://downloads.example.com/releases/example-1.2.3-macos-arm64.zip"', formula)
         self.assertEqual(config.homebrew.remote, "git@github.com:example/homebrew-tap.git")
 
 

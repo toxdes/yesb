@@ -18,11 +18,8 @@ def formula_class_name(formula):
 
 def find_archives(config):
     """Return (archive, path) pairs, failing when any archive is missing."""
-    archives = [(archive, config.build.output_dir / archive.artifact.name) for archive in config.homebrew.archives]
-    missing = [archive.artifact.name for archive, path in archives if not path.is_file()]
-    if missing:
-        raise RuntimeError(f"missing Homebrew archive(s): {', '.join(missing)}")
-    return archives
+    archives = config.homebrew.archives
+    return list(zip(archives, config.output_paths(archive.artifact.id for archive in archives), strict=True))
 
 
 def generate_formula(config, archives):
@@ -34,7 +31,8 @@ def generate_formula(config, archives):
         f"  version {ruby_string(project.version)}",
     ]
     for archive, path in archives:
-        url, checksum = ruby_string(archive.url), ruby_string(compute_hashes(path)[2])
+        url = ruby_string(config.downloads.url(archive.artifact))
+        checksum = ruby_string(compute_hashes(path)[2])
         if archive.architecture == "universal":
             lines += [f"  url {url}", f"  sha256 {checksum}"]
         else:

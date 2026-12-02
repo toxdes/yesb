@@ -46,7 +46,7 @@ EXAMPLE = "value"
 
 Yesb always supplies default `VERSION` and `GIT_SHA` build arguments unless
 they are explicitly set in `[build.args]`. It supplies `INCLUDE_APPIMAGE=1`
-for `yesb build --include-appimage`.
+when a destination references an `appimage.*` ID.
 
 ## Docker images
 
@@ -75,33 +75,43 @@ manifest and must already be configured with Docker. Run
 The runtime Dockerfile and its contents remain project-specific. This section
 does not change the packaging Dockerfile used by `yesb build`.
 
-## Release artifacts
+## Artifacts
 
-Release artifacts are opaque files that can be served directly, regardless of
-their operating system or file type:
+Every release file has an ID. Built packages have fixed IDs, one per platform
+in `[build].platforms`:
+
+| ID | File | Built when |
+|---|---|---|
+| `deb.<arch>` | `<deb.package_name>_<version>_<arch>.deb` | `[deb]` exists |
+| `rpm.<arch>` | `<rpm.package_name>-<version>-<release>.<rpm arch>.rpm` | `[rpm]` exists |
+| `tar.<arch>` | `<project.id>_<version>_<arch>.tar.gz` | an ID list or recipe references it |
+| `appimage.<arch>` | `<project.id>-<version>-<arch>.AppImage` | an ID list references it |
+
+`<arch>` is `amd64` or `arm64`. Declare any other file once:
 
 ```toml
-[[release.artifacts]]
-source = "artifacts/myapp-windows.zip"       # optional external input
-name = "myapp-{version}-windows.zip"
-platform = "windows"                         # optional metadata
-architecture = "x86_64"                      # optional metadata
-
-[[release.artifacts]]
-name = "myapp_{version}_amd64.tar.gz"        # emitted by the build
-
-[[release.artifacts]]
-name = "myapp-{version}-amd64.AppImage"      # emitted by --include-appimage
+[artifacts.windows]
+file = "myapp-{version}-windows.zip"         # may contain {version}
+source = "artifacts/myapp-windows.zip"       # optional; yesb build copies it
 ```
 
-`name` is the final filename and may contain the `{version}` placeholder.
-When `source` is set, `yesb build` copies that project-relative file into the
-build output. When it is omitted, the project can emit the named file through a
-separate build step before running `yesb publish direct`. `yesb build` leaves
-such source-less artifacts independent of its Docker output. `platform` and
-`architecture` are optional descriptive metadata. `yesb publish direct` uploads
-every configured artifact to the `[hosting].release_prefix` prefix and also
-publishes a matching `.sha256` file.
+IDs use lowercase letters, digits, `.`, `_`, and `-`; IDs starting with `deb`,
+`rpm`, `tar`, or `appimage` are reserved. Without `source`, the project's own
+build step must write `file` into the build output.
+
+```toml
+[direct]
+artifacts = ["tar.amd64", "tar.arm64", "windows"]
+
+[downloads]
+from = "direct"
+```
+
+`yesb publish direct` uploads the listed IDs below `[hosting].release_prefix`,
+each with a `.sha256` file. `[downloads].from` names the destination that AUR
+and Homebrew recipes download from; `direct` requires
+`hosting.public_base_url`. Recipes may only download IDs that destination
+publishes.
 
 ## Package contents
 
@@ -183,14 +193,13 @@ depends = ["example-lib"]
 `yesb publish aur` publishes every configured package: the stable source
 recipe when `source_pkgbuild` is set, the development recipe when
 `git_pkgbuild` is set, and the generated binary recipe when `binary = true`.
-Unchanged recipes are not pushed. The binary package requires
-`public_base_url` and both amd64 and arm64 release archives.
+Unchanged recipes are not pushed. The binary package downloads `tar.amd64` and
+`tar.arm64` from `[downloads].from`; AUR publishing uploads nothing.
 Use `myapp` for tagged stable source builds, `myapp-bin` for the prebuilt
 release, and `myapp-git` for development source. `source_pkgbuild` is optional;
 its project-owned recipe must pin the release tag, use the canonical package
 name and omit `pkgver()`. Yesb updates its static version before publishing.
-Without `binary = true`, AUR publishing needs no release archives or R2
-credentials.
+Without `binary = true`, AUR publishing needs no release archives.
 
 The `-bin` and `-git` variants default to providing the canonical package at the published
 version and conflicting with its unversioned name. A generated `myapp-bin`
@@ -221,19 +230,13 @@ binary = "myapp"                                     # defaults to package.binar
 source = "share/man/man1/myapp.1"                     # path inside the archive
 destination = "man1"                                  # Homebrew install method
 
-[[homebrew.archives]]
-artifact = "myapp-{version}-macos-x86_64.zip"
-architecture = "x86_64"
-url = "https://packages.example.com/releases/myapp-{version}-macos-x86_64.zip"
-
-[[homebrew.archives]]
-artifact = "myapp-{version}-macos-arm64.zip"
-architecture = "arm64"
-url = "https://packages.example.com/releases/myapp-{version}-macos-arm64.zip"
+[homebrew.archives]                                  # artifact IDs
+x86_64 = "macos.amd64"
+arm64 = "macos.arm64"
 ```
 
-Archives must name entries from `[[release.artifacts]]`. Provide both Intel and
-Apple Silicon archives, or one `universal` archive. `yesb publish homebrew`
+Provide both Intel and Apple Silicon archives, or one `universal` archive.
+Their URLs come from `[downloads].from`, which must publish them. `yesb publish homebrew`
 calculates checksums locally, writes `Formula/myapp.rb`, and pushes the tap; it
 does not upload files or require R2 credentials. Optional `[[homebrew.assets]]`
 entries install additional archive contents with standard Homebrew methods,

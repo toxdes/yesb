@@ -81,12 +81,35 @@ class Rpm:
     helper_image: str | None
 
 
+BUILT_FORMATS = ("deb", "rpm", "tar", "appimage")
+
+
 @dataclass(frozen=True)
 class Artifact:
-    name: str
-    source: Path | None
-    platform: str | None
-    architecture: str | None
+    """A release file. Built packages have a format and arch; declared files may have a source."""
+
+    id: str
+    file: str
+    source: Path | None = None
+    format: str | None = None
+    arch: Arch | None = None
+
+
+@dataclass(frozen=True)
+class Direct:
+    artifacts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Downloads:
+    """Where recipes download release files from."""
+
+    host: str
+    base_url: str
+    published: frozenset[str]
+
+    def url(self, artifact):
+        return f"{self.base_url}/{artifact.file}"
 
 
 @dataclass(frozen=True)
@@ -169,7 +192,6 @@ class HomebrewAsset:
 class HomebrewArchive:
     artifact: Artifact
     architecture: str
-    url: str
 
 
 @dataclass(frozen=True)
@@ -194,14 +216,7 @@ class Docker:
     args: Mapping[str, str]
 
 
-@dataclass(frozen=True)
-class PackageFiles:
-    """Filenames package.py writes for one architecture."""
-
-    deb: str
-    rpm: str
-    archive: str
-    appimage: str
+AUR_ARCHIVES = tuple(f"tar.{arch.deb}" for arch in Arch)
 
 
 @dataclass(frozen=True)
@@ -212,20 +227,36 @@ class Config:
     package: Package
     deb: Deb | None
     rpm: Rpm | None
-    artifacts: tuple[Artifact, ...]
+    artifacts: Mapping[str, Artifact]
+    direct: Direct | None
+    downloads: Downloads | None
     hosting: Hosting
     aur: Aur | None
     homebrew: Homebrew | None
     docker: Docker | None
 
-    def package_files(self, arch):
-        project, version = self.project, self.project.version
-        deb_name = self.deb.package_name if self.deb else project.id
-        rpm_name = self.rpm.package_name if self.rpm else project.id
-        rpm_release = self.rpm.release if self.rpm else "1"
-        return PackageFiles(
-            deb=f"{deb_name}_{version}_{arch.deb}.deb",
-            rpm=f"{rpm_name}-{version}-{rpm_release}.{arch.rpm}.rpm",
-            archive=f"{project.id}_{version}_{arch.deb}.tar.gz",
-            appimage=f"{project.id}-{version}-{arch.deb}.AppImage",
-        )
+    def referenced(self):
+        """IDs some destination or recipe uses."""
+        ids = set(self.direct.artifacts if self.direct else ())
+        if self.aur and self.aur.binary:
+            ids.update(AUR_ARCHIVES)
+        if self.homebrew:
+            ids.update(archive.artifact.id for archive in self.homebrew.archives)
+        return ids
+
+    def built(self):
+        """Packages `yesb build` produces: every deb and rpm, plus used archives and AppImages."""
+        referenced = self.referenced()
+        return [
+            artifact
+            for artifact in self.artifacts.values()
+            if artifact.format in ("deb", "rpm") or (artifact.format and artifact.id in referenced)
+        ]
+
+    def output_paths(self, ids):
+        """Paths of artifacts in the build output; fail when any is missing."""
+        paths = [self.build.output_dir / self.artifacts[artifact_id].file for artifact_id in ids]
+        missing = [path.name for path in paths if not path.is_file()]
+        if missing:
+            raise RuntimeError(f"missing from {self.build.output_dir}: {', '.join(missing)}; run yesb build")
+        return paths

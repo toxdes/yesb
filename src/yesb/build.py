@@ -6,16 +6,15 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from yesb.config import Arch
 from yesb.process import git_revision, require_buildx, run
 
 PACKAGER = Path(__file__).with_name("package.py")
-PACKAGE_SUFFIXES = (".deb", ".rpm", ".AppImage", ".tar.gz")
 
 
-def package_spec(config, include_appimage):
+def package_spec(config):
     """Everything package.py needs, resolved on the host."""
     project, package = config.project, config.package
+    built = config.built()
 
     def assets(entries):
         return [{"source": str(asset.source), "dest": str(asset.dest), "mode": asset.mode} for asset in entries]
@@ -23,36 +22,37 @@ def package_spec(config, include_appimage):
     def optional(path):
         return str(path) if path else None
 
-    return {
+    archs = {}
+    for artifact in built:
+        arch = archs.setdefault(artifact.arch.deb, {"deb": artifact.arch.deb, "rpm": artifact.arch.rpm, "files": {}})
+        arch["files"][artifact.format] = artifact.file
+    spec = {
         "id": project.id,
         "version": project.version,
         "binary": package.binary,
         "description": project.description,
         "maintainer": project.maintainer,
         "license": project.license,
-        "archs": {
-            arch.deb: {"deb": arch.deb, "rpm": arch.rpm, "files": vars(config.package_files(arch))} for arch in Arch
-        },
-        "deb": {
+        "archs": archs,
+        "archive": {"assets": assets(package.archive_assets)},
+        "appimage": {"icon": optional(package.appimage_icon), "desktop": optional(package.appimage_desktop)},
+    }
+    if config.deb:
+        spec["deb"] = {
             "package_name": config.deb.package_name,
             "depends": list(config.deb.depends),
             "section": config.deb.section,
             "priority": config.deb.priority,
             "assets": assets(package.deb_assets),
-        },
-        "rpm": {
+        }
+    if config.rpm:
+        spec["rpm"] = {
             "package_name": config.rpm.package_name,
             "release": config.rpm.release,
             "requires": list(config.rpm.requires),
             "assets": assets(package.rpm_assets),
-        },
-        "archive": {"assets": assets(package.archive_assets)},
-        "appimage": {
-            "enabled": include_appimage,
-            "icon": optional(package.appimage_icon),
-            "desktop": optional(package.appimage_desktop),
-        },
-    }
+        }
+    return spec
 
 
 def flatten_output(output_dir):
@@ -70,38 +70,25 @@ def flatten_output(output_dir):
         child.rmdir()
 
 
-def copy_release_artifacts(config, output_dir):
-    """Copy externally built release artifacts into the build output."""
-    for artifact in config.artifacts:
+def copy_declared_artifacts(config, output_dir):
+    """Copy [artifacts.<id>] files that have a source into the build output."""
+    for artifact in config.artifacts.values():
         if artifact.source is None:
             continue
         if not artifact.source.is_file():
-            raise RuntimeError(f"release artifact source not found: {artifact.source}")
-        destination = output_dir / artifact.name
+            raise RuntimeError(f"artifacts.{artifact.id}.source: not found: {artifact.source}")
+        destination = output_dir / artifact.file
         if destination.exists():
-            raise RuntimeError(f"build output already contains release artifact: {artifact.name}")
+            raise RuntimeError(f"build output already contains artifact: {artifact.file}")
         shutil.copy2(artifact.source, destination)
 
 
-def expected_files(config, include_appimage):
-    names = []
-    for arch in config.build.archs:
-        files = config.package_files(arch)
-        names += [files.deb, files.rpm, files.archive]
-        if include_appimage:
-            names.append(files.appimage)
-    names += [artifact.name for artifact in config.artifacts if artifact.source is not None]
-    return names
-
-
-def write_checksums(output_dir, artifact_names):
-    """Write NAME.sha256 for each package and release artifact, plus SHA256SUMS."""
+def write_checksums(output_dir, files):
+    """Write NAME.sha256 for each file, plus SHA256SUMS."""
     sums = []
-    for path in sorted(output_dir.iterdir()):
-        if not path.is_file() or not (path.name in artifact_names or path.name.endswith(PACKAGE_SUFFIXES)):
-            continue
-        line = f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
-        path.with_name(f"{path.name}.sha256").write_text(line + "\n")
+    for name in sorted(files):
+        line = f"{hashlib.sha256((output_dir / name).read_bytes()).hexdigest()}  {name}"
+        (output_dir / f"{name}.sha256").write_text(line + "\n")
         sums.append(line)
     if sums:
         (output_dir / "SHA256SUMS").write_text("\n".join(sums) + "\n")
@@ -124,25 +111,18 @@ def replace_output(source, destination):
         shutil.rmtree(backup) if backup.is_dir() else backup.unlink()
 
 
-def build(config, *, include_appimage=False):
-    if config.deb is None or config.rpm is None:
-        raise RuntimeError("build: add [deb] and [rpm] sections")
+def run_packager(config, staging):
+    """Build packages for every platform with Buildx into staging."""
     settings = config.build
     if not settings.dockerfile.is_file():
         raise RuntimeError(f"build.dockerfile: not a file: {settings.dockerfile}")
     build_args = {"VERSION": config.project.version, "GIT_SHA": git_revision(settings.context), **settings.args}
-    if include_appimage:
+    if any(artifact.format == "appimage" for artifact in config.built()):
         build_args["INCLUDE_APPIMAGE"] = "1"
-    include_appimage = build_args.get("INCLUDE_APPIMAGE") == "1"
     require_buildx(settings.archs)
-
-    output_dir = settings.output_dir
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}-build-", dir=output_dir.parent))
-    packager = Path(tempfile.mkdtemp(prefix="yesb-packager-"))
-    try:
-        shutil.copy2(PACKAGER, packager / "package.py")
-        (packager / "package-spec.json").write_text(json.dumps(package_spec(config, include_appimage), indent=2))
+    with tempfile.TemporaryDirectory(prefix="yesb-packager-") as packager:
+        shutil.copy2(PACKAGER, Path(packager) / "package.py")
+        (Path(packager) / "package-spec.json").write_text(json.dumps(package_spec(config), indent=2))
         command = ["docker", "buildx", "build", "--platform", ",".join(arch.platform for arch in settings.archs)]
         for key, value in build_args.items():
             command += ["--build-arg", f"{key}={value}"]
@@ -158,18 +138,32 @@ def build(config, *, include_appimage=False):
         ]
         print(f"\nBuilding {config.project.id} for {', '.join(arch.platform for arch in settings.archs)} ...\n")
         run(command)
-        flatten_output(staging)
-        copy_release_artifacts(config, staging)
-        names = expected_files(config, include_appimage)
-        missing = [name for name in names if not (staging / name).is_file()]
+    flatten_output(staging)
+
+
+def build(config):
+    """Build used packages and copy declared artifacts into the output directory."""
+    built = config.built()
+    files = [artifact.file for artifact in built]
+    files += [artifact.file for artifact in config.artifacts.values() if artifact.source is not None]
+    if not files:
+        raise RuntimeError("nothing to build: add [deb], [rpm], or artifacts that a destination uses")
+
+    output_dir = config.build.output_dir
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}-build-", dir=output_dir.parent))
+    try:
+        if built:
+            run_packager(config, staging)
+        copy_declared_artifacts(config, staging)
+        missing = [name for name in files if not (staging / name).is_file()]
         if missing:
             raise RuntimeError(f"build did not produce: {', '.join(missing)}")
         if config.aur and config.aur.git_pkgbuild:
             shutil.copy2(config.aur.git_pkgbuild, staging / config.aur.git_pkgbuild.name)
-        write_checksums(staging, {artifact.name for artifact in config.artifacts})
+        write_checksums(staging, files)
         replace_output(staging, output_dir)
     finally:
-        shutil.rmtree(packager, ignore_errors=True)
         if staging.exists():
             shutil.rmtree(staging)
 

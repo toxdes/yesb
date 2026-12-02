@@ -33,11 +33,7 @@ def upload_headers(relative):
 
 
 def find_debs(config):
-    debs = [config.build.output_dir / config.package_files(arch).deb for arch in config.build.archs]
-    missing = [path.name for path in debs if not path.is_file()]
-    if missing:
-        raise RuntimeError(f"missing .deb file(s): {', '.join(missing)}")
-    return debs
+    return config.output_paths(f"deb.{arch.deb}" for arch in config.build.archs)
 
 
 def load_existing_packages(bucket, prefix, suite, component, archs, destination):

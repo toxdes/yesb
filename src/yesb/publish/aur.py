@@ -1,4 +1,4 @@
-"""Publish AUR packages: binary, stable source, and development (-git)."""
+"""Publish AUR packages: binary, stable source, and development (-git). Uploads nothing."""
 
 import re
 import shlex
@@ -6,10 +6,10 @@ import subprocess
 
 from yesb.checksum import compute_hashes
 from yesb.config import Arch
+from yesb.config.model import AUR_ARCHIVES
 from yesb.helpers.container import bind_mount, host_identity
 from yesb.plan import Change, GitPush, Plan
 from yesb.process import check_tools, run
-from yesb.publish.direct import artifact_uploads
 
 BIN_PKGBUILD_TEMPLATE = """\
 # Maintainer: {maintainer}
@@ -24,10 +24,10 @@ depends=({depends})
 provides=({provides})
 conflicts=({conflicts})
 
-source_x86_64=("{project_id}-${{pkgver}}-x86_64.tar.gz::{release_url}/{project_id}_${{pkgver}}_amd64.tar.gz")
+source_x86_64=("{project_id}-${{pkgver}}-x86_64.tar.gz::{url_amd64}")
 sha256sums_x86_64=('{sha256_amd64}')
 
-source_aarch64=("{project_id}-${{pkgver}}-aarch64.tar.gz::{release_url}/{project_id}_${{pkgver}}_arm64.tar.gz")
+source_aarch64=("{project_id}-${{pkgver}}-aarch64.tar.gz::{url_arm64}")
 sha256sums_aarch64=('{sha256_arm64}')
 
 package() {{
@@ -111,18 +111,12 @@ def validate_relationships(srcinfo, package_name, required):
 
 
 def release_archives(config):
-    """Return {CARCH: (path, sha256)} for both architectures the recipe declares."""
-    archives = {}
-    missing = []
-    for arch in Arch:
-        tarball = config.build.output_dir / config.package_files(arch).archive
-        if tarball.is_file():
-            archives[arch.rpm] = (tarball, compute_hashes(tarball)[2])
-        else:
-            missing.append(tarball.name)
-    if missing:
-        raise RuntimeError(f"missing release archive(s): {', '.join(missing)}")
-    return archives
+    """Return {CARCH: (url, sha256)} for both architectures the recipe declares."""
+    paths = config.output_paths(AUR_ARCHIVES)
+    return {
+        arch.rpm: (config.downloads.url(config.artifacts[artifact_id]), compute_hashes(path)[2])
+        for arch, artifact_id, path in zip(Arch, AUR_ARCHIVES, paths, strict=True)
+    }
 
 
 def recipe(config, kind):
@@ -140,7 +134,7 @@ def recipe(config, kind):
 
 
 def binary_recipe(config, archives, maintainer):
-    aur, project, hosting = config.aur, config.project, config.hosting
+    aur, project = config.aur, config.project
     package_name = aur.binary_package
     relationships = aur.relationships(project.version, package_name)
     arrays = {key: " ".join(shlex.quote(value) for value in values) for key, values in relationships.items()}
@@ -154,9 +148,10 @@ def binary_recipe(config, archives, maintainer):
         url=project.homepage or project.repository or "",
         license=project.license or "custom",
         project_id=project.id,
-        release_url=f"{hosting.public_base_url.rstrip('/')}/{hosting.release_prefix}",
         depends=" ".join(f"'{dependency}'" for dependency in aur.depends),
         **arrays,
+        url_amd64=archives["x86_64"][0],
+        url_arm64=archives["aarch64"][0],
         sha256_amd64=archives["x86_64"][1],
         sha256_arm64=archives["aarch64"][1],
     )
@@ -188,8 +183,7 @@ def package_update(context, package_name, pkgbuild):
 
 
 def lock_key(config):
-    """The binary package uploads its archives beside direct downloads."""
-    return f"{config.hosting.release_prefix}/.direct.lock" if config.aur and config.aur.binary else None
+    return None
 
 
 def plan(context):
@@ -207,11 +201,7 @@ def plan(context):
     if aur.git_pkgbuild:
         recipes.append((aur.git_package, recipe(config, "git")))
     if aur.binary:
-        if config.hosting.public_base_url is None:
-            raise RuntimeError("hosting.public_base_url: required to publish the binary AUR package")
         archives = release_archives(config)
-        tarballs = [path for path, _checksum in archives.values()]
-        artifact_uploads(context, result, config.hosting.release_prefix, tarballs)
         recipes.append((aur.binary_package, binary_recipe(config, archives, maintainer)))
     result.actions += [package_update(context, name, pkgbuild) for name, pkgbuild in recipes]
     return result

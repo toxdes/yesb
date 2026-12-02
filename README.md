@@ -53,11 +53,15 @@ package_name = "myapp"
 helper_image = "docker.io/yourorg/yesb-rpm-helper@sha256:<64 lowercase hex digits>"
 package_name = "myapp"
 
-[[release.artifacts]]
-source = "artifacts/myapp-windows.zip"
-name = "myapp-{version}-windows.zip"
-platform = "windows"                    # optional metadata
-architecture = "x86_64"                 # optional metadata
+[artifacts.windows]
+source = "artifacts/myapp-windows.zip"  # optional; copied into dist/ by yesb build
+file = "myapp-{version}-windows.zip"
+
+[direct]
+artifacts = ["tar.amd64", "tar.arm64", "windows"]
+
+[downloads]
+from = "direct"                         # recipes download from direct
 
 [hosting]
 public_base_url = "https://packages.example.com"
@@ -95,15 +99,23 @@ Build from the application root:
 yesb build
 ```
 
-Artifacts and SHA-256 checksum files are written to `dist/` by default. Add
-`--include-appimage` when the Dockerfile provides the required AppImage tools
-and runtime. Projects may declare externally-built files in
-`[[release.artifacts]]`; those files are copied into `dist/` after the Docker
-build when a `source` is configured. Source-less artifacts are useful when a
-project's own build step emits files into `dist/`; `yesb build` leaves those
-independent artifacts alone, while `yesb publish direct` requires every
-declared artifact to be present before uploading. Optional `platform` and
-`architecture` fields are descriptive metadata and do not restrict filenames.
+Artifacts and SHA-256 checksum files are written to `dist/` by default.
+
+Every release file has an ID. Packages Yesb builds have fixed IDs per
+architecture: `deb.amd64`, `rpm.amd64`, `tar.amd64`, `appimage.amd64`, and the
+same with `arm64`. Declare other files once as `[artifacts.<id>]`; `yesb build`
+copies those with a `source` into `dist/`. Without a `source`, the project's
+own build step must write the file into `dist/` before publishing.
+
+`yesb build` produces only what is used: every `.deb` when `[deb]` exists,
+every `.rpm` when `[rpm]` exists, and archives and AppImages that a destination
+or recipe references. It runs Docker only when it builds packages. AppImage
+builds receive `INCLUDE_APPIMAGE=1` and need the AppImage tools and runtime.
+
+Destinations select files by ID; `[direct].artifacts` lists what direct
+uploads. AUR and Homebrew recipes download from `[downloads].from`, and
+`yesb check` fails when a recipe needs a file that destination does not
+publish. Each target is independent: configure only the ones the project uses.
 
 ## Publish
 
@@ -185,16 +197,12 @@ binary = "myapp"
 source = "share/man/man1/myapp.1"
 destination = "man1"
 
-[[homebrew.archives]]
-artifact = "myapp-{version}-macos-x86_64.zip"
-architecture = "x86_64"
-url = "https://packages.example.com/releases/myapp-{version}-macos-x86_64.zip"
-
-[[homebrew.archives]]
-artifact = "myapp-{version}-macos-arm64.zip"
-architecture = "arm64"
-url = "https://packages.example.com/releases/myapp-{version}-macos-arm64.zip"
+[homebrew.archives]                    # artifact IDs; or { universal = ID }
+x86_64 = "macos.amd64"
+arm64 = "macos.arm64"
 ```
+
+Archive URLs come from `[downloads].from`, which must publish both IDs.
 
 Publish the formula with `yesb publish homebrew`. Optional `[[homebrew.assets]]` entries install additional files from the archive
 using standard Homebrew installation methods such as `man1`, `share`, or
@@ -227,8 +235,8 @@ release tag (for example `#tag=v${pkgver}`), omit a moving `pkgver()` function,
 and use the canonical `[aur].package_name` (default: project ID). Yesb updates
 the static `pkgver` for each release without rewriting the recipe's build steps.
 `[aur].git_pkgbuild` adds the development recipe and `[aur].binary = true` the
-generated binary recipe. Without `binary = true`, AUR publishing needs no R2
-credentials or built binary archives.
+generated binary recipe, which downloads `tar.amd64` and `tar.arm64` from
+`[downloads].from`. AUR publishing uploads nothing.
 
 Generated binary recipes declare `provides=("myapp=${pkgver}")` and
 `conflicts=('myapp')`, using `[project].id` as the base name. Set

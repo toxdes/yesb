@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath
 
 from yesb import __version__
 from yesb.config.model import (
+    AUR_ARCHIVES,
+    BUILT_FORMATS,
     AptHosting,
     Arch,
     Artifact,
@@ -16,7 +18,9 @@ from yesb.config.model import (
     Build,
     Config,
     Deb,
+    Direct,
     Docker,
+    Downloads,
     Homebrew,
     HomebrewArchive,
     HomebrewAsset,
@@ -27,6 +31,7 @@ from yesb.config.model import (
 )
 from yesb.paths import safe_object_path
 
+ARTIFACT_ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SAFE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9+_.-]*")
 SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._~]*")
 PINNED_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*@sha256:[0-9a-f]{64}")
@@ -283,35 +288,73 @@ class _Parser:
             helper_image=self.helper_image(table, "helper_image"),
         )
 
-    def artifacts(self, table, version):
+    def artifacts(self, table, project, build, deb, rpm):
+        """Built packages under fixed IDs, plus [artifacts.<id>] files."""
+        artifacts = {}
+        version = project.version
+        names = (version, project.id, deb and deb.package_name, rpm and rpm.package_name, rpm and rpm.release)
+        if not any(value is _INVALID for value in names):
+            for arch in build.archs:
+                files = {
+                    "deb": deb and f"{deb.package_name}_{version}_{arch.deb}.deb",
+                    "rpm": rpm and f"{rpm.package_name}-{version}-{rpm.release}.{arch.rpm}.rpm",
+                    "tar": f"{project.id}_{version}_{arch.deb}.tar.gz",
+                    "appimage": f"{project.id}-{version}-{arch.deb}.AppImage",
+                }
+                for fmt, file in files.items():
+                    if file:
+                        artifact_id = f"{fmt}.{arch.deb}"
+                        artifacts[artifact_id] = Artifact(artifact_id, file, format=fmt, arch=arch)
         if table is None:
-            return ()
-        artifacts = []
-        names = set()
-        for entry in table.tables("artifacts"):
-            name = entry.str("name", _REQUIRED)
-            if isinstance(name, str):
-                name = _render(entry, "name", name, version)
-            if isinstance(name, str):
-                if PurePosixPath(name).name != name or name in {".", ".."} or "\\" in name:
-                    name = entry.fail("name", "must be a filename")
-                elif name in names:
-                    name = entry.fail("name", "duplicates another artifact")
-                names.add(name)
-            source = None
-            if entry.has("source"):
-                source = self.path(entry, "source", _REQUIRED)
-            artifacts.append(
-                Artifact(
-                    name=name,
-                    source=source,
-                    platform=entry.str("platform", pattern=SAFE_IDENTIFIER),
-                    architecture=entry.str("architecture", pattern=SAFE_IDENTIFIER),
-                )
-            )
+            return artifacts
+        files = {artifact.file for artifact in artifacts.values()}
+        for artifact_id, value in table.data.items():
+            table.read.add(artifact_id)
+            label = table.key(artifact_id)
+            if not isinstance(value, dict):
+                self.problems.append(f"{label}: must be a table with file = ...; pattern lists are removed")
+                continue
+            if not ARTIFACT_ID.fullmatch(artifact_id):
+                self.problems.append(f"{label}: ID must be lowercase letters, digits, '.', '_' or '-'")
+                continue
+            if artifact_id.split(".", 1)[0] in BUILT_FORMATS:
+                self.problems.append(f"{label}: IDs starting with {', '.join(BUILT_FORMATS)} are reserved")
+                continue
+            entry = _Table(value, label, self.problems)
+            file = entry.str("file", _REQUIRED)
+            if isinstance(file, str):
+                file = _render(entry, "file", file, version)
+            if isinstance(file, str):
+                if PurePosixPath(file).name != file or file in {".", ".."} or "\\" in file:
+                    file = entry.fail("file", "must be a filename")
+                elif file in files:
+                    file = entry.fail("file", "duplicates another artifact")
+                files.add(file)
+            source = self.path(entry, "source", _REQUIRED) if entry.has("source") else None
+            artifacts[artifact_id] = Artifact(artifact_id, file, source=source)
             entry.close()
-        table.close()
-        return tuple(artifacts)
+        return artifacts
+
+    def direct(self, table):
+        ids = table.str_list("artifacts", _REQUIRED)
+        if isinstance(ids, tuple) and not ids:
+            ids = table.fail("artifacts", "must not be empty")
+        if isinstance(ids, tuple) and len(set(ids)) != len(ids):
+            ids = table.fail("artifacts", "must not repeat an ID")
+        return Direct(artifacts=ids)
+
+    def downloads(self, table, direct, hosting):
+        host = table.str("from", _REQUIRED)
+        if isinstance(host, str) and host != "direct":
+            return table.fail("from", "must be direct")
+        if host is _INVALID:
+            return host
+        if direct is None:
+            return table.fail("from", "direct requires a [direct] section")
+        if hosting.public_base_url is None:
+            return table.fail("from", "direct requires hosting.public_base_url")
+        base_url = f"{hosting.public_base_url.rstrip('/')}/{hosting.release_prefix}"
+        return Downloads(host=host, base_url=base_url, published=frozenset(direct.artifacts or ()))
 
     def hosting(self, table, project):
         table = table or _Table({}, "hosting", self.problems)
@@ -369,8 +412,7 @@ class _Parser:
                         self.problems.append(f"aur.{error}")
         return aur
 
-    def homebrew(self, table, package, artifacts, version):
-        by_name = {artifact.name: artifact for artifact in artifacts}
+    def homebrew(self, table, package, artifacts):
         tap = table.str("tap", _REQUIRED, pattern=re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
         default_remote = None
         if isinstance(tap, str):
@@ -385,25 +427,22 @@ class _Parser:
             assets.append(HomebrewAsset(source=str(self.relative(entry, "source")), destination=destination))
             entry.close()
         archives = []
-        for entry in table.tables("archives"):
-            artifact = entry.str("artifact", _REQUIRED)
-            if isinstance(artifact, str):
-                artifact = by_name.get(_render(entry, "artifact", artifact, version)) or entry.fail(
-                    "artifact", "must name a [[release.artifacts]] entry"
-                )
-            architecture = entry.str("architecture", _REQUIRED)
-            if isinstance(architecture, str) and architecture not in {"x86_64", "arm64", "universal"}:
-                architecture = entry.fail("architecture", "must be x86_64, arm64, or universal")
-            url = entry.str("url", _REQUIRED)
-            if isinstance(url, str):
-                url = _render(entry, "url", url, version)
-            if isinstance(url, str) and not url.startswith("https://"):
-                url = entry.fail("url", "must be an https:// URL")
-            archives.append(HomebrewArchive(artifact=artifact, architecture=architecture, url=url))
-            entry.close()
-        architectures = [archive.architecture for archive in archives]
-        if architectures != ["universal"] and sorted(architectures) != ["arm64", "x86_64"]:
-            table.fail("archives", "must provide x86_64 and arm64, or one universal archive")
+        entries = table.table("archives")
+        if entries is None:
+            table.fail("archives", "required: { x86_64 = ID, arm64 = ID } or { universal = ID }")
+        else:
+            for architecture in entries.data:
+                artifact_id = entries.str(architecture, _REQUIRED)
+                if architecture not in {"x86_64", "arm64", "universal"}:
+                    entries.fail(architecture, "must be x86_64, arm64, or universal")
+                elif isinstance(artifact_id, str):
+                    if artifact_id in artifacts:
+                        archives.append(HomebrewArchive(artifact=artifacts[artifact_id], architecture=architecture))
+                    else:
+                        entries.fail(architecture, f"unknown artifact ID {artifact_id!r}")
+            if sorted(entries.data) not in (["universal"], ["arm64", "x86_64"]):
+                table.fail("archives", "must provide x86_64 and arm64, or one universal archive")
+            entries.close()
         binary = self.relative(table, "binary", package.binary)
         return Homebrew(
             tap=tap,
@@ -441,6 +480,27 @@ def _render(table, name, template, version):
     if rendered is None or "{" in rendered or "}" in rendered:
         return table.fail(name, "may only contain the {version} placeholder")
     return rendered
+
+
+def _check_references(problems, artifacts, direct, downloads, aur, homebrew):
+    """Every referenced ID exists, and every downloaded file is published by [downloads].from."""
+    if direct is not None and isinstance(direct.artifacts, tuple):
+        for artifact_id in direct.artifacts:
+            if artifact_id not in artifacts:
+                known = ", ".join(sorted(artifacts))
+                problems.append(f"direct.artifacts: unknown ID {artifact_id!r}; known: {known}")
+    needs = {}
+    if aur is not None and aur.binary is True:
+        needs["aur.binary"] = AUR_ARCHIVES
+    if homebrew is not None:
+        needs["homebrew.archives"] = tuple(archive.artifact.id for archive in homebrew.archives)
+    for key, ids in needs.items():
+        if downloads is None:
+            problems.append(f"{key}: requires [downloads] from = ...")
+        elif isinstance(downloads, Downloads):
+            missing = [artifact_id for artifact_id in ids if artifact_id not in downloads.published]
+            if missing:
+                problems.append(f"{key}: [downloads] from = {downloads.host} does not publish {', '.join(missing)}")
 
 
 def _single_line(table, name, default):
@@ -492,12 +552,18 @@ def parse_config(data, root, path="release.toml"):
     package = parser.package(top.table("package"), project.id)
     deb = section("deb", parser.deb, project.id)
     rpm = section("rpm", parser.rpm, project.id)
-    artifacts = parser.artifacts(top.table("release"), project.version)
+    if top.has("release"):
+        top.read.add("release")
+        problems.append("release.artifacts: replaced by [artifacts.<id>] and [direct].artifacts")
+    artifacts = parser.artifacts(top.table("artifacts"), project, build, deb, rpm)
+    direct = section("direct", parser.direct)
     hosting = parser.hosting(top.table("hosting"), project)
+    downloads = section("downloads", parser.downloads, direct, hosting)
     aur = section("aur", parser.aur, project)
-    homebrew = section("homebrew", parser.homebrew, package, artifacts, project.version)
+    homebrew = section("homebrew", parser.homebrew, package, artifacts)
     docker = section("docker", parser.docker)
     top.close()
+    _check_references(problems, artifacts, direct, downloads, aur, homebrew)
 
     if deb or rpm:
         for name in ("description", "maintainer", "license"):
@@ -514,6 +580,8 @@ def parse_config(data, root, path="release.toml"):
         deb=deb,
         rpm=rpm,
         artifacts=artifacts,
+        direct=direct,
+        downloads=downloads,
         hosting=hosting,
         aur=aur,
         homebrew=homebrew,

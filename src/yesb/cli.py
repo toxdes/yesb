@@ -32,7 +32,7 @@ def _check(args):
 
 
 def _build(args):
-    build(_config(args), include_appimage=args.include_appimage)
+    build(_config(args))
 
 
 def _selected(args, config):
@@ -87,7 +87,6 @@ def parser():
     command.set_defaults(handler=_check)
 
     command = commands.add_parser("build", help="build packages and artifacts into the output directory")
-    command.add_argument("--include-appimage", action="store_true", help="also build AppImages")
     command.set_defaults(handler=_build)
 
     for name, help, handler in (

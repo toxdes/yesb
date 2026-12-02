@@ -7,15 +7,6 @@ from yesb.storage import IMMUTABLE
 CHECKSUM_HEADERS = {"ContentType": "text/plain", "CacheControl": IMMUTABLE}
 
 
-def find_artifacts(config):
-    """Return each declared artifact's path, failing when any is missing."""
-    paths = [config.build.output_dir / artifact.name for artifact in config.artifacts]
-    missing = [path.name for path in paths if not path.is_file()]
-    if missing:
-        raise RuntimeError(f"missing release artifact(s): {', '.join(missing)}")
-    return paths
-
-
 def artifact_uploads(context, plan, prefix, paths):
     """Plan each file and its .sha256 sidecar below prefix.
 
@@ -46,8 +37,8 @@ def lock_key(config):
 
 def plan(context):
     config = context.config
-    if not config.artifacts:
-        raise RuntimeError("direct: declare [[release.artifacts]]")
+    if config.direct is None:
+        raise RuntimeError("direct: add a [direct] section")
     result = Plan("direct")
-    artifact_uploads(context, result, config.hosting.release_prefix, find_artifacts(config))
+    artifact_uploads(context, result, config.hosting.release_prefix, config.output_paths(config.direct.artifacts))
     return result

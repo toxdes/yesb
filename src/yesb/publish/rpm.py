@@ -33,11 +33,7 @@ def upload_headers(relative):
 
 
 def find_rpms(config):
-    rpms = [config.build.output_dir / config.package_files(arch).rpm for arch in config.build.archs]
-    missing = [path.name for path in rpms if not path.is_file()]
-    if missing:
-        raise RuntimeError(f"missing .rpm file(s): {', '.join(missing)}")
-    return rpms
+    return config.output_paths(f"rpm.{arch.deb}" for arch in config.build.archs)
 
 
 def load_existing_metadata(bucket, prefix, destination, existing_package_keys):
