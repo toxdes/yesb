@@ -2,12 +2,11 @@
 
 import re
 import shlex
-import subprocess
 
 from yesb.checksum import compute_hashes
 from yesb.config import Arch
 from yesb.config.model import AUR_ARCHIVES
-from yesb.helpers.container import bind_mount, host_identity
+from yesb.helpers.container import run_isolated
 from yesb.plan import Change, GitPush, Plan
 from yesb.process import check_tools, run
 
@@ -24,14 +23,14 @@ depends=({depends})
 provides=({provides})
 conflicts=({conflicts})
 
-source_x86_64=("{project_id}-${{pkgver}}-x86_64.tar.gz::{url_amd64}")
+source_x86_64=("{project_id}-${{pkgver}}.tar.gz::{url_amd64}")
 sha256sums_x86_64=('{sha256_amd64}')
 
-source_aarch64=("{project_id}-${{pkgver}}-aarch64.tar.gz::{url_arm64}")
+source_aarch64=("{project_id}-${{pkgver}}.tar.gz::{url_arm64}")
 sha256sums_aarch64=('{sha256_arm64}')
 
 package() {{
-  bsdtar -xf "${{srcdir}}/{project_id}-${{pkgver}}-${{CARCH}}.tar.gz" -C "${{pkgdir}}"
+  bsdtar -xf "${{srcdir}}/{project_id}-${{pkgver}}.tar.gz" -C "${{pkgdir}}"
 }}
 """
 
@@ -40,38 +39,10 @@ def generate_srcinfo(repo, helper_image=None):
     """Generate AUR metadata in its pinned Arch helper."""
     if helper_image is None:
         raise RuntimeError("Configure [aur].srcinfo_helper_image; host makepkg is not used")
-    uid, gid = host_identity()
-    command = [
-        "docker",
-        "run",
-        "--rm",
-        "--network=none",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--user",
-        f"{uid}:{gid}",
-        "--tmpfs",
-        "/tmp:rw,noexec,nosuid,size=64m",
-        "--tmpfs",
-        f"/work:rw,noexec,nosuid,size=64m,uid={uid},gid={gid}",
-        "--mount",
-        bind_mount(repo, "/input", True),
-        "--workdir",
-        "/work",
-        "--env",
-        "HOME=/tmp",
+    result = run_isolated(
         helper_image,
-        "sh",
-        "-c",
-        "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo",
-    ]
-    print("  $ " + " ".join(str(part) for part in command))
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        check=False,
+        ["sh", "-c", "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo"],
+        {repo: "/input"},
     )
     if result.returncode:
         detail = result.stderr.strip() or "no diagnostic output"
@@ -195,13 +166,18 @@ def plan(context):
         raise RuntimeError("hosting.aur.maintainer: required (defaults to project.maintainer)")
     check_tools("git", "ssh", "docker")
     result = Plan("aur")
-    recipes = []
-    if aur.source_pkgbuild:
-        recipes.append((aur.package_name, recipe(config, "source")))
-    if aur.git_pkgbuild:
-        recipes.append((aur.git_package, recipe(config, "git")))
-    if aur.binary:
-        archives = release_archives(config)
-        recipes.append((aur.binary_package, binary_recipe(config, archives, maintainer)))
-    result.actions += [package_update(context, name, pkgbuild) for name, pkgbuild in recipes]
+    result.actions += [package_update(context, name, pkgbuild) for name, pkgbuild in recipes(config, maintainer)]
     return result
+
+
+def recipes(config, maintainer):
+    """Return (package name, PKGBUILD) for every configured AUR package."""
+    aur = config.aur
+    rendered = []
+    if aur.source_pkgbuild:
+        rendered.append((aur.package_name, recipe(config, "source")))
+    if aur.git_pkgbuild:
+        rendered.append((aur.git_package, recipe(config, "git")))
+    if aur.binary:
+        rendered.append((aur.binary_package, binary_recipe(config, release_archives(config), maintainer)))
+    return rendered

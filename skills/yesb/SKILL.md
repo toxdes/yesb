@@ -39,6 +39,7 @@ Never add Yesb to the project's own dependencies (`uv add`, requirements files,
    ```sh
    yesb check
    yesb build
+   yesb lint
    ```
 
    Use `yesb -C DIR` when invoked elsewhere.
@@ -49,6 +50,9 @@ Never add Yesb to the project's own dependencies (`uv add`, requirements files,
    RPM files use `package-version-release.arch.rpm`. Package architectures
    follow `[build].platforms`; supported platforms are `linux/amd64` and
    `linux/arm64`.
+
+Fix lint findings in the project before overriding them. An override needs a
+reason a reviewer would accept, such as a deliberately static binary.
 
 Never invent package dependencies. Derive them from the built executable and
 the project's documented runtime requirements. Keep secrets out of

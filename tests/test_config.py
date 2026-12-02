@@ -97,6 +97,29 @@ formats = ["appimage"]
         self.assertTrue(any(problem.startswith("deb.scripts.postinst: not a file:") for problem in problems))
         self.assertFalse(any(problem.startswith("deb.recommends") for problem in problems))
 
+    def test_lint_overrides_need_a_known_tool_and_a_reason(self):
+        problems = self.problems(
+            PACKAGES
+            + """
+[[package.lint.overrides]]
+tool = "lintian"
+tag = "no-copyright-file"
+
+[[package.lint.overrides]]
+tool = "pylint"
+tag = "x"
+reason = "y"
+"""
+        )
+
+        self.assertIn("package.lint.overrides[0].reason: required", problems)
+        self.assertIn("package.lint.overrides[1].tool: must be one of: lintian, rpmlint, namcap", problems)
+
+    def test_long_description_rejects_tabs(self):
+        problems = self.problems(PACKAGES.replace('license = "MIT"', 'license = "MIT"\nlong_description = "a\\tb"'))
+
+        self.assertEqual(problems, ["project.long_description: must not contain tabs or control characters"])
+
     def test_rejects_unknown_nested_keys(self):
         problems = self.problems('\n[hosting.apt]\nsuit = "stable"\n')
 

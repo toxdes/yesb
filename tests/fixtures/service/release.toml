@@ -1,0 +1,52 @@
+yesb = "0.1.0"
+
+[project]
+id = "hello"
+version_file = "VERSION"
+description = "Greeting daemon"
+maintainer = "Yesb Fixtures <fixtures@example.com>"
+homepage = "https://example.com/hello"
+license = "MIT"
+license_file = "LICENSE"
+long_description = """
+Hello runs as its own system user and writes a greeting.
+It ships a systemd unit, a configuration file, and a manual page."""
+
+[[package.assets]]
+source = "hello.1"
+dest = "/usr/share/man/man1/hello.1"
+
+[[package.assets]]
+source = "hello.service"
+dest = "/usr/lib/systemd/system/hello.service"
+
+[[package.assets]]
+source = "sysusers.conf"
+dest = "/usr/lib/sysusers.d/hello.conf"
+
+[[package.assets]]
+source = "tmpfiles.conf"
+dest = "/usr/lib/tmpfiles.d/hello.conf"
+
+[[package.assets]]
+source = "hello.conf"
+dest = "/etc/hello/hello.conf"
+
+[[package.assets]]
+source = "LICENSE"
+dest = "/usr/share/licenses/hello/LICENSE"
+formats = ["rpm", "tar"]
+
+[[package.lint.overrides]]
+tool = "rpmlint"
+tag = "tmpfile-not-in-filelist"
+reason = "systemd-tmpfiles creates /var/lib/hello on install"
+
+[deb]
+depends = ["libc6"]
+
+[deb.scripts]
+postinst = "packaging/postinst"
+
+[rpm]
+requires = ["glibc"]

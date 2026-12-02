@@ -6,6 +6,8 @@ directory; reads TARGETARCH from the environment; reads the binary and assets
 below PACKAGE_ROOT (default /build); writes to OUTPUT_DIR (default /output).
 """
 
+import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -56,6 +58,23 @@ def install_assets(root, assets):
     return owned
 
 
+def compress_manuals(root):
+    """Gzip man and info pages in place, without names or timestamps."""
+    for directory in ("usr/share/man", "usr/share/info"):
+        for path in sorted((root / directory).rglob("*")):
+            if path.is_file() and path.suffix != ".gz":
+                path.with_name(path.name + ".gz").write_bytes(gzip.compress(path.read_bytes(), 9, mtime=0))
+                path.unlink()
+
+
+def stage(root, spec, assets):
+    """Install the binary and assets below root; return the directories that directory assets own."""
+    install_binary(root, spec)
+    owned = install_assets(root, assets)
+    compress_manuals(root)
+    return owned
+
+
 def package_files(root):
     """Absolute package paths of the regular files below root."""
     return sorted("/" + str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
@@ -65,10 +84,22 @@ def is_config(path):
     return path.startswith("/etc/")
 
 
+def rpm_file(path):
+    """A %files line; configuration, licenses, and documentation are marked by location."""
+    markers = {"/etc/": "%config(noreplace) ", "/usr/share/licenses/": "%license ", "/usr/share/doc/": "%doc "}
+    for prefix, marker in markers.items():
+        if path.startswith(prefix):
+            return marker + rpm_path(path)
+    return rpm_path(path)
+
+
 def build_deb(spec, arch, pkg):
     deb = spec["deb"]
-    install_binary(pkg, spec)
-    install_assets(pkg, deb["assets"])
+    stage(pkg, spec, deb["assets"])
+    doc = pkg / "usr/share/doc" / deb["package_name"]
+    doc.mkdir(parents=True, exist_ok=True)
+    (doc / "copyright").write_text(deb["copyright"])
+    (doc / "changelog.gz").write_bytes(gzip.compress(deb["changelog"].encode(), 9, mtime=0))
     conffiles = [path for path in package_files(pkg) if is_config(path)]
     (pkg / "DEBIAN").mkdir()
     fields = [
@@ -80,8 +111,14 @@ def build_deb(spec, arch, pkg):
         f"Priority: {deb['priority']}",
     ]
     fields += [f"{field}: {', '.join(values)}" for field, values in deb["relations"].items()]
-    fields += [f"Description: {spec['description']}", f" {spec['description']}", ""]
+    fields += [f"Description: {deb['description']}", ""]
     (pkg / "DEBIAN/control").write_text("\n".join(fields))
+    md5sums = [
+        f"{hashlib.md5((pkg / path.lstrip('/')).read_bytes()).hexdigest()}  {path.lstrip('/')}\n"
+        for path in package_files(pkg)
+        if not path.startswith("/DEBIAN/")
+    ]
+    (pkg / "DEBIAN/md5sums").write_text("".join(md5sums))
     if conffiles:
         (pkg / "DEBIAN/conffiles").write_text("".join(f"{path}\n" for path in conffiles))
     for name, text in deb["scripts"].items():
@@ -102,13 +139,10 @@ def build_rpm(spec, arch, topdir):
     rpm = spec["rpm"]
     for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS", "STAGE"):
         (topdir / directory).mkdir()
-    stage = topdir / "STAGE"
-    install_binary(stage, spec)
-    owned = install_assets(stage, rpm["assets"])
-    files = [f"%dir {rpm_path('/' + str(path.relative_to(stage)))}" for path in owned]
-    files += [
-        f"%config(noreplace) {rpm_path(path)}" if is_config(path) else rpm_path(path) for path in package_files(stage)
-    ]
+    staged = topdir / "STAGE"
+    owned = stage(staged, spec, rpm["assets"])
+    files = [f"%dir {rpm_path('/' + str(path.relative_to(staged)))}" for path in owned]
+    files += [rpm_file(path) for path in package_files(staged)]
     relations = "\n".join(f"{tag}: {value}" for tag, values in rpm["relations"].items() for value in values)
     newline = "\n"
     spec_text = f"""Name:           {rpm["package_name"]}
@@ -116,20 +150,23 @@ Version:        {spec["version"]}
 Release:        {rpm["release"]}%{{?dist}}
 Summary:        {spec["description"]}
 License:        {spec["license"]}
+{f"URL:            {rpm['url']}" if rpm["url"] else ""}
 BuildArch:      {arch["rpm"]}
 {relations}
 
 %description
-{spec["description"]}
+{(spec["long_description"] or spec["description"]).replace("%", "%%")}
 
 %install
-cp -a {stage}/. %{{buildroot}}/
+cp -a {staged}/. %{{buildroot}}/
 
 %files
 {newline.join(files)}
 
 {rpm["scriptlets"]}
-"""
+
+%changelog
+{rpm["changelog"]}"""
     spec_path = topdir / "SPECS" / f"{rpm['package_name']}.spec"
     spec_path.write_text(spec_text)
     subprocess.run(
@@ -143,8 +180,7 @@ cp -a {stage}/. %{{buildroot}}/
 
 
 def build_tar(spec, arch, pkg):
-    install_binary(pkg, spec)
-    install_assets(pkg, spec["tar"]["assets"])
+    stage(pkg, spec, spec["tar"]["assets"])
     destination = OUT / arch["files"]["tar"]
     subprocess.run(
         ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", str(destination), "-C", str(pkg), "."], check=True

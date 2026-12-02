@@ -25,11 +25,22 @@ maintainer = "Your Name <you@example.com>"
 homepage = "https://example.com/myapp"
 repository = "https://github.com/example/myapp"
 license = "MIT"
+license_file = "LICENSE"         # license text for the deb copyright file
+long_description = """
+Paragraphs that describe the package.
+
+Blank lines separate paragraphs."""
 ```
 
 `description`, `maintainer`, and `license` are required when `[deb]` or
-`[rpm]` is present. AUR metadata uses `homepage`,
-falling back to `repository`.
+`[rpm]` is present. Package and AUR metadata use `homepage`, falling back to
+`repository`. Without `long_description`, deb packages carry only the
+`description` synopsis and RPM packages repeat it.
+
+Debs ship `/usr/share/doc/<package>/copyright` and `changelog.gz`; RPMs carry
+a `%changelog`. Each changelog has one entry for the release, dated from
+`SOURCE_DATE_EPOCH`, else the last commit. Man and info pages are compressed
+with `gzip -9n`.
 
 ## Build
 
@@ -139,14 +150,29 @@ packaging root (`/build`). A directory source installs every file below it
 with `mode`; its directories get mode `0755` and belong to the RPM package.
 
 Files installed under `/etc` are configuration files: deb `conffiles` and RPM
-`%config(noreplace)`. Upgrades keep local edits.
+`%config(noreplace)`. Upgrades keep local edits. RPM marks files under
+`/usr/share/licenses` as `%license` and under `/usr/share/doc` as `%doc`.
 
 Packaged files are owned by `root:root`. To run a service as its own user,
 ship a `sysusers.d` file to `/usr/lib/sysusers.d/` and a `tmpfiles.d` file
 that creates its directories to `/usr/lib/tmpfiles.d/`, each as a file asset.
-RPM and pacman apply them on install through systemd triggers. For debs, yesb
-adds the matching systemd dependencies and starts `postinst` with
-`systemd-sysusers` and `systemd-tmpfiles --create`.
+Debs and RPMs run `systemd-sysusers` and `systemd-tmpfiles --create` at the
+start of `postinst` and `%post`, and depend on those tools.
+
+## Lint
+
+```toml
+[[package.lint.overrides]]
+tool = "rpmlint"                # lintian, rpmlint, or namcap
+tag = "statically-linked-binary"
+reason = "linked statically so one binary runs on every distribution"
+```
+
+`yesb lint` checks the built debs with lintian, the RPMs with rpmlint, and
+the AUR recipes with namcap, in `[deb].helper_image`, `[rpm].helper_image`,
+and `[aur].srcinfo_helper_image`. Any error or warning fails, unless an
+override names its tool and tag with a reason. An override that matches
+nothing also fails.
 
 ## Debian and RPM
 
@@ -172,8 +198,9 @@ post = "packaging/post"
 ```
 
 Relationships use each format's syntax: `name (>= 1.2) | other` for deb,
-`name >= 1.2` for RPM. Script paths are relative to the project root. A deb
-`postinst` that receives the systemd lines must start with `#!/bin/sh`. An
+`name >= 1.2` for RPM. Script paths are relative to the project root. A
+`postinst` or `post` script that receives the systemd lines must start with
+`#!/bin/sh`. An
 RPM script runs with the interpreter named by its shebang, which must not
 take arguments, or `/bin/sh` without one.
 

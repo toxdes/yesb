@@ -1,7 +1,9 @@
 """External commands: echoing, tool checks, and Buildx readiness."""
 
+import os
 import shutil
 import subprocess
+import time
 
 
 def run(command, **kwargs):
@@ -58,3 +60,13 @@ def require_buildx(archs):
             f"Buildx builder does not support: {', '.join(missing)}; "
             "configure binfmt/QEMU, then inspect the builder again"
         )
+
+
+def release_time(directory):
+    """Seconds since the epoch for package metadata: SOURCE_DATE_EPOCH, else the HEAD commit time, else now."""
+    if os.environ.get("SOURCE_DATE_EPOCH"):
+        return int(os.environ["SOURCE_DATE_EPOCH"])
+    result = subprocess.run(
+        ["git", "-C", str(directory), "log", "-1", "--format=%ct"], capture_output=True, text=True, check=False
+    )
+    return int(result.stdout) if result.returncode == 0 and result.stdout.strip().isdigit() else int(time.time())

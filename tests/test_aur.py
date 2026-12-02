@@ -8,6 +8,7 @@ from unittest.mock import patch
 from support import Project
 
 from yesb.config import ConfigError
+from yesb.helpers import container
 from yesb.publish import aur
 from yesb.plan import Change, Context
 from yesb.publish.aur import binary_recipe, generate_srcinfo, package_update, recipe, validate_relationships
@@ -191,7 +192,7 @@ class SrcinfoHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
             completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="pkgbase = example\n", stderr="")
-            with patch.object(aur.subprocess, "run", return_value=completed) as run:
+            with patch.object(container.subprocess, "run", return_value=completed) as run:
                 srcinfo = generate_srcinfo(repo, HELPER)
 
         self.assertEqual(srcinfo, "pkgbase = example\n")
@@ -199,7 +200,8 @@ class SrcinfoHelperTests(unittest.TestCase):
         for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"):
             self.assertIn(flag, command)
         self.assertIn(f"type=bind,src={repo},dst=/input,readonly", command)
-        self.assertEqual(command[-3:], ["sh", "-c", "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo"])
+        self.assertEqual(command[command.index("--entrypoint") + 1], "sh")
+        self.assertEqual(command[-2:], ["-c", "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo"])
 
     def test_helper_image_must_be_digest_pinned(self):
         with self.assertRaises(ConfigError) as caught:

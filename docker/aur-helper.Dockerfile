@@ -6,9 +6,9 @@
 ARG ARCH_BASE
 FROM ${ARCH_BASE}
 
-# Keep the runtime image limited to the Arch packaging tools. The caller runs
+# Keep the runtime image limited to the Arch packaging and lint tools. The caller runs
 # makepkg as a non-root user with no network and no credentials mounted.
-RUN pacman -Syu --noconfirm \
+RUN pacman -Syu --noconfirm namcap \
     && pacman -Scc --noconfirm
 
 ENTRYPOINT []

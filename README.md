@@ -112,6 +112,16 @@ every `.rpm` when `[rpm]` exists, and archives and AppImages that a destination
 or recipe references. It runs Docker only when it builds packages. AppImage
 builds receive `INCLUDE_APPIMAGE=1` and need the AppImage tools and runtime.
 
+Lint the built packages and AUR recipes:
+
+```sh
+yesb lint
+```
+
+`yesb lint` runs lintian, rpmlint, and namcap in the pinned helper images and
+fails on any error or warning that `[[package.lint.overrides]]` does not accept
+with a reason.
+
 Destinations select files by ID; `[direct].artifacts` lists what direct
 uploads. AUR and Homebrew recipes download from `[downloads].from`, and
 `yesb check` fails when a recipe needs a file that destination does not
@@ -264,8 +274,9 @@ conflicts = ["myapp", "old-app"]
 
 Configure `[deb].helper_image` and `[rpm].helper_image` with published image
 references pinned by SHA-256 digest. APT runs only its Debian helper; RPM runs
-only its Fedora helper. Builds, direct uploads, Homebrew and Docker-image
-publication do not require these settings. Existing manifests must add the
+only its Fedora helper. `yesb lint` runs lintian and rpmlint in the same
+helpers. Builds, direct uploads, Homebrew and Docker-image publication do not
+require these settings. Existing manifests must add the
 corresponding image reference before using these publishers; host-tool fallback
 is not used. No helper images are published automatically.
 

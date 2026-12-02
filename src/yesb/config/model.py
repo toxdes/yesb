@@ -36,6 +36,8 @@ class Project:
     homepage: str | None
     repository: str | None
     license: str | None
+    long_description: str | None
+    license_file: Path | None
 
 
 @dataclass(frozen=True)
@@ -60,10 +62,23 @@ class Asset:
     formats: frozenset[str]
 
 
+LINT_TOOLS = ("lintian", "rpmlint", "namcap")
+
+
+@dataclass(frozen=True)
+class LintOverride:
+    """A lint tag accepted for a stated reason."""
+
+    tool: str
+    tag: str
+    reason: str
+
+
 @dataclass(frozen=True)
 class Package:
     binary: str
     assets: tuple[Asset, ...]
+    lint_overrides: tuple[LintOverride, ...]
     appimage_icon: PurePosixPath | None
     appimage_desktop: PurePosixPath | None
 

@@ -17,10 +17,16 @@
 - `[[package.deb.assets]]`, `[[package.rpm.assets]]`, and `[[package.archive.assets]]` are replaced by `[[package.assets]]`. Merge identical entries into one; give an asset that belongs to only some formats `formats = [...]` with `deb`, `rpm`, or `tar`.
 - Files installed under `/etc` are deb conffiles and RPM `%config(noreplace)`, so upgrades keep local edits. No action needed.
 - `[deb].depends` and `[rpm].requires` only accept valid relationship syntax: `name (>= 1.2)` for deb and `name >= 1.2` for RPM. Rewrite any other form.
+- Debs no longer repeat the synopsis as the extended description. Set `[project].long_description` to add one.
+- Debs and RPMs that ship `/usr/lib/sysusers.d` or `/usr/lib/tmpfiles.d` files run `systemd-sysusers` and `systemd-tmpfiles --create` after install. A project `postinst` or RPM `post` script must start with `#!/bin/sh`.
+- Man and info pages are installed gzip-compressed, as `<page>.gz`.
+- `yesb lint` needs helper images built from this version's `docker/*-helper.Dockerfile`, which add lintian, rpmlint, and namcap. Rebuild them and update `[deb].helper_image`, `[rpm].helper_image`, and `[aur].srcinfo_helper_image`. Setting `[deb].helper_image` or `[rpm].helper_image` also enables the `apt` or `rpm` publish target.
 - `--serve` is `yesb serve apt|rpm`; `--project-root` is `yesb -C DIR`; `cf_purge_cache.py` is `yesb cache purge|ttl`.
 
 ### Changed
 
+- `yesb lint` checks debs with lintian, RPMs with rpmlint, and AUR recipes with namcap; `[[package.lint.overrides]]` accepts a tag with a reason.
+- Debs ship a copyright file and changelog, with license text from `[project].license_file`, and md5sums. RPMs carry `URL` and `%changelog`.
 - Assets may be directories, installed file by file.
 - `[deb]` and `[rpm]` accept more relationships, such as `recommends`, `conflicts`, and `provides`, and maintainer scripts under `[deb.scripts]` and `[rpm.scripts]`.
 - Debs that ship `/usr/lib/sysusers.d` or `/usr/lib/tmpfiles.d` files get a `postinst` that applies them, and depend on systemd's providers for those tools.
@@ -30,6 +36,8 @@
 
 ### Fixed
 
+- RPM builds no longer fail when an asset is a man page.
+- The AUR `-bin` recipe names its download without the architecture, so namcap accepts it.
 - Debs and archives are owned by `root:root` regardless of the user that runs the packaging stage.
 - `yesb serve rpm` names the repository after the package instead of a fixed name.
 

@@ -12,6 +12,7 @@ from yesb.config.model import (
     BUILT_FORMATS,
     DEB_RELATIONS,
     DEB_SCRIPTS,
+    LINT_TOOLS,
     RPM_RELATIONS,
     RPM_SCRIPTS,
     AptHosting,
@@ -30,6 +31,7 @@ from yesb.config.model import (
     HomebrewArchive,
     HomebrewAsset,
     Hosting,
+    LintOverride,
     Package,
     Project,
     Rpm,
@@ -232,7 +234,38 @@ class _Parser:
             homepage=table.str("homepage"),
             repository=table.str("repository"),
             license=table.str("license"),
+            long_description=self.text(table, "long_description"),
+            license_file=self.path(table, "license_file", None, kind="file"),
         )
+
+    def text(self, table, name):
+        """Optional multi-line prose; tabs and control characters are rejected."""
+        value = table.str(name)
+        if isinstance(value, str):
+            if any(ord(char) < 32 and char != "\n" or ord(char) == 127 for char in value):
+                return table.fail(name, "must not contain tabs or control characters")
+            return value.strip("\n")
+        return value
+
+    def lint_overrides(self, table):
+        lint = table.table("lint")
+        if lint is None:
+            return ()
+        overrides = []
+        for entry in lint.tables("overrides"):
+            tool = entry.str("tool", _REQUIRED)
+            if isinstance(tool, str) and tool not in LINT_TOOLS:
+                tool = entry.fail("tool", f"must be one of: {', '.join(LINT_TOOLS)}")
+            overrides.append(
+                LintOverride(
+                    tool=tool,
+                    tag=entry.str("tag", _REQUIRED, pattern=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")),
+                    reason=_single_line(entry, "reason", _REQUIRED),
+                )
+            )
+            entry.close()
+        lint.close()
+        return tuple(overrides)
 
     def build(self, table):
         return Build(
@@ -277,6 +310,7 @@ class _Parser:
         package = Package(
             binary=binary,
             assets=tuple(assets),
+            lint_overrides=self.lint_overrides(table),
             appimage_icon=self.relative(appimage, "icon", None),
             appimage_desktop=self.relative(appimage, "desktop", None),
         )

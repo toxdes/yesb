@@ -10,6 +10,7 @@ from yesb import __version__, cloudflare
 from yesb.build import build
 from yesb.config import ConfigError, load_config
 from yesb.env import load_env_file
+from yesb.lint import lint, unaccepted
 from yesb.process import check_tools
 from yesb.publish import TARGET_NAMES, TARGETS, apt, execute, rpm
 
@@ -33,6 +34,21 @@ def _check(args):
 
 def _build(args):
     build(_config(args))
+
+
+def _lint(args):
+    config = _config(args)
+    findings, tools = lint(config)
+    if not tools:
+        raise RuntimeError("nothing to lint: add [deb], [rpm], or [aur]")
+    remaining, unused = unaccepted(findings, config.package.lint_overrides, tools)
+    for finding in remaining:
+        print(finding)
+    for override in unused:
+        print(f"package.lint.overrides: unused: {override.tool} {override.tag}")
+    if remaining or unused:
+        return 1
+    print(f"{' '.join(sorted(tools))}: clean")
 
 
 def _selected(args, config):
@@ -88,6 +104,9 @@ def parser():
 
     command = commands.add_parser("build", help="build packages and artifacts into the output directory")
     command.set_defaults(handler=_build)
+
+    command = commands.add_parser("lint", help="lint built packages and AUR recipes; exit 1 on any finding")
+    command.set_defaults(handler=_lint)
 
     for name, help, handler in (
         ("plan", "show what publishing would change; exit 2 when it would change something", _plan),

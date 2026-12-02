@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from support import Project
 
@@ -63,6 +64,21 @@ class PackageSpecTests(unittest.TestCase):
         self.assertEqual(spec["deb"]["scripts"], {})
         json.dumps(spec)
 
+    def systemd_config(self):
+        return PACKAGES.replace(
+            "[deb]",
+            """[[package.assets]]
+source = "packaging/sysusers.conf"
+dest = "/usr/lib/sysusers.d/example.conf"
+
+[[package.assets]]
+source = "packaging/tmpfiles.conf"
+dest = "/usr/lib/tmpfiles.d/example.conf"
+
+[deb]
+""",
+        )
+
     def systemd_spec(self, postinst=None):
         config = PACKAGES.replace(
             "[deb]",
@@ -104,6 +120,44 @@ depends = ["libc6"]
     def test_project_postinst_must_be_sh_to_take_the_hook(self):
         with self.assertRaisesRegex(RuntimeError, "deb.scripts.postinst: must start with #!/bin/sh"):
             self.systemd_spec("#!/bin/bash\necho project\n")
+
+    def test_rpm_post_applies_sysusers_and_tmpfiles_before_project_post(self):
+        config = self.systemd_config().replace("[rpm]", '[rpm.scripts]\npost = "post.sh"\n')
+        rpm = package_spec(Project(self, config, files={"post.sh": "echo project\n"}).config())["rpm"]
+
+        self.assertEqual(
+            rpm["scriptlets"],
+            "%post -p /bin/sh\nsystemd-sysusers\nsystemd-tmpfiles --create example.conf\necho project\n",
+        )
+        self.assertEqual(rpm["relations"]["Requires(post)"], ["/usr/bin/systemd-sysusers", "/usr/bin/systemd-tmpfiles"])
+
+    def test_package_metadata_is_generated_from_the_project(self):
+        config = PACKAGES.replace(
+            'license = "MIT"',
+            'license = "MIT"\nlicense_file = "LICENSE"\nhomepage = "https://example.com"\n'
+            'long_description = """\nFirst paragraph.\n\nSecond paragraph."""',
+        )
+        files = {"LICENSE": "Copyright (c) Example\n\nPermission is granted.\n"}
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1764633600"}):
+            spec = package_spec(Project(self, config, files=files).config())
+        deb, rpm = spec["deb"], spec["rpm"]
+
+        self.assertEqual(deb["description"], "An example\n First paragraph.\n .\n Second paragraph.")
+        self.assertEqual(
+            deb["changelog"],
+            "example (1.2.3) unstable; urgency=medium\n\n  * Release 1.2.3.\n\n"
+            " -- Example <example@example.com>  Tue, 02 Dec 2025 00:00:00 +0000\n",
+        )
+        license = "License: MIT\n Copyright (c) Example\n .\n Permission is granted.\n"
+        self.assertTrue(deb["copyright"].endswith(license))
+        self.assertIn("Source: https://example.com\n", deb["copyright"])
+        self.assertEqual(rpm["url"], "https://example.com")
+        self.assertEqual(
+            rpm["changelog"], "* Tue Dec 02 2025 Example <example@example.com> - 1.2.3-1\n- Release 1.2.3.\n"
+        )
+
+    def test_deb_description_is_the_synopsis_without_a_long_description(self):
+        self.assertEqual(package_spec(Project(self, PACKAGES).config())["deb"]["description"], "An example")
 
     def test_rpm_scriptlets_keep_the_interpreter_and_escape_macros(self):
         config = PACKAGES.replace("[rpm]", '[rpm.scripts]\npost = "post.sh"\npreun = "preun.sh"\n')
@@ -151,7 +205,7 @@ depends = ["libc6"]
             ).stdout
 
         self.assertIn("./usr/bin/example", listing.splitlines())
-        self.assertIn("./usr/share/man/man1/example.1", listing.splitlines())
+        self.assertIn("./usr/share/man/man1/example.1.gz", listing.splitlines())
         self.assertIn("./usr/share/example/themes/dark.css", listing.splitlines())
 
 

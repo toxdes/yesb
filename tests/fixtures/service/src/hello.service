@@ -1,0 +1,9 @@
+[Unit]
+Description=Hello daemon
+
+[Service]
+User=hello
+ExecStart=/usr/bin/hello
+
+[Install]
+WantedBy=multi-user.target

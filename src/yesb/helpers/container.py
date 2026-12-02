@@ -42,6 +42,36 @@ def host_identity():
     return uid, gid
 
 
+def run_isolated(image, command, inputs, scratch="64m"):
+    """Run command in image as the host user, without network or capabilities.
+
+    inputs maps host paths to read-only container paths. /tmp and /work are
+    writable scratch of at most scratch each. Returns the completed process;
+    output is captured.
+    """
+    uid, gid = host_identity()
+    docker = [
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user",
+        f"{uid}:{gid}",
+        "--tmpfs",
+        f"/tmp:rw,noexec,nosuid,size={scratch}",
+        "--tmpfs",
+        f"/work:rw,noexec,nosuid,size={scratch},uid={uid},gid={gid}",
+    ]
+    for source, target in inputs.items():
+        docker += ["--mount", bind_mount(source, target, True)]
+    docker += ["--workdir", "/work", "--env", "HOME=/tmp", "--entrypoint", command[0], image, *command[1:]]
+    print("  $ " + " ".join(str(part) for part in docker))
+    return subprocess.run(docker, capture_output=True, text=True, check=False)
+
+
 def regular_tree(root):
     for path in root.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
