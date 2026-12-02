@@ -14,10 +14,15 @@
 - `[[release.artifacts]]` is replaced by `[artifacts.<id>]` and `[direct].artifacts`. Built packages have fixed IDs such as `deb.amd64` and `tar.arm64`; `platform` and `architecture` metadata are removed.
 - AUR and Homebrew recipes download from `[downloads].from`; `[[homebrew.archives]]` is `[homebrew.archives]` mapping architectures to IDs, without URLs. `yesb publish aur` no longer uploads archives.
 - `yesb build` builds only what is used: debs with `[deb]`, rpms with `[rpm]`, and referenced archives and AppImages. It no longer requires `[deb]` and `[rpm]`. `--include-appimage` is removed; reference an `appimage.<arch>` ID instead.
+- `[[package.deb.assets]]`, `[[package.rpm.assets]]`, and `[[package.archive.assets]]` are replaced by `[[package.assets]]`. Merge identical entries into one; give an asset that belongs to only some formats `formats = [...]` with `deb`, `rpm`, or `tar`.
+- Files installed under `/etc` are deb conffiles and RPM `%config(noreplace)`, so upgrades keep local edits. No action needed.
+- `[deb].depends` and `[rpm].requires` only accept valid relationship syntax: `name (>= 1.2)` for deb and `name >= 1.2` for RPM. Rewrite any other form.
 - `--serve` is `yesb serve apt|rpm`; `--project-root` is `yesb -C DIR`; `cf_purge_cache.py` is `yesb cache purge|ttl`.
 
 ### Changed
 
+- Assets may be directories, installed file by file.
+- `[deb]` and `[rpm]` accept more relationships, such as `recommends`, `conflicts`, and `provides`, and maintainer scripts under `[deb.scripts]` and `[rpm.scripts]`.
 - Debs that ship `/usr/lib/sysusers.d` or `/usr/lib/tmpfiles.d` files get a `postinst` that applies them, and depend on systemd's providers for those tools.
 - Configuration is validated once, and every problem is reported together.
 - Helper images run Yesb from `src/yesb`; build them with `docker/*-helper.Dockerfile` from the repository root.

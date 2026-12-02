@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import re
 import shlex
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
+from yesb.config.model import DEB_RELATIONS
 from yesb.process import git_revision, require_buildx, run
 
 PACKAGER = Path(__file__).with_name("package.py")
@@ -14,10 +16,11 @@ SYSUSERS_DIR = PurePosixPath("/usr/lib/sysusers.d")
 TMPFILES_DIR = PurePosixPath("/usr/lib/tmpfiles.d")
 SYSUSERS_DEPENDS = "systemd | systemd-standalone-sysusers | systemd-sysusers"
 TMPFILES_DEPENDS = "systemd | systemd-standalone-tmpfiles"
+SHELL_SHEBANG = re.compile(r"#! ?/bin/sh(?: .*)?")
 
 
-def deb_postinst(assets):
-    """Return the postinst that applies shipped sysusers.d and tmpfiles.d files, and its dependencies.
+def systemd_config_hook(assets):
+    """Return postinst lines that apply shipped sysusers.d and tmpfiles.d files, and their dependencies.
 
     RPM and pacman apply these files through systemd file triggers; dpkg has none.
     """
@@ -31,17 +34,45 @@ def deb_postinst(assets):
         commands.append(f'systemd-tmpfiles ${{DPKG_ROOT:+--root="$DPKG_ROOT"}} --create {" ".join(tmpfiles)}')
         depends.append(TMPFILES_DEPENDS)
     if not commands:
-        return None, depends
+        return "", depends
     body = "\n".join(f"    {command}" for command in commands)
-    script = f'''#!/bin/sh
-set -e
-case "$1" in
+    hook = f'''case "$1" in
 configure|abort-upgrade|abort-deconfigure|abort-remove)
 {body}
     ;;
 esac
 '''
-    return script, depends
+    return hook, depends
+
+
+def deb_scripts(deb, assets):
+    """Return maintainer scripts and the dependencies they add.
+
+    The systemd hook runs first in postinst, after the project's #!/bin/sh line.
+    """
+    scripts = {name: path.read_text() for name, path in deb.scripts.items()}
+    hook, depends = systemd_config_hook(assets)
+    if hook:
+        shebang, _, body = scripts.get("postinst", "#!/bin/sh\nset -e\n").partition("\n")
+        if not SHELL_SHEBANG.fullmatch(shebang):
+            raise RuntimeError("deb.scripts.postinst: must start with #!/bin/sh to run sysusers.d and tmpfiles.d")
+        scripts["postinst"] = f"{shebang}\n{hook}{body}"
+    return scripts, depends
+
+
+def rpm_scriptlets(rpm):
+    """Render [rpm.scripts] as spec sections; a shebang selects the interpreter."""
+    sections = []
+    for name, path in rpm.scripts.items():
+        header, body = f"%{name}", path.read_text()
+        first, _, rest = body.partition("\n")
+        if first.startswith("#!"):
+            interpreter = first[2:].strip()
+            if not interpreter or " " in interpreter:
+                raise RuntimeError(f"rpm.scripts.{name}: shebang must name one interpreter without arguments")
+            header, body = f"%{name} -p {interpreter}", rest
+        sections.append(f"{header}\n{body.replace('%', '%%')}")
+    return "\n".join(sections)
 
 
 def package_spec(config):
@@ -49,7 +80,8 @@ def package_spec(config):
     project, package = config.project, config.package
     built = config.built()
 
-    def assets(entries):
+    def assets(format):
+        entries = package.assets_for(format)
         return [{"source": str(asset.source), "dest": str(asset.dest), "mode": asset.mode} for asset in entries]
 
     def optional(path):
@@ -67,25 +99,28 @@ def package_spec(config):
         "maintainer": project.maintainer,
         "license": project.license,
         "archs": archs,
-        "archive": {"assets": assets(package.archive_assets)},
+        "tar": {"assets": assets("tar")},
         "appimage": {"icon": optional(package.appimage_icon), "desktop": optional(package.appimage_desktop)},
     }
     if config.deb:
-        postinst, depends = deb_postinst(package.deb_assets)
+        scripts, depends = deb_scripts(config.deb, package.assets_for("deb"))
+        relations = {field: list(config.deb.relations.get(field, ())) for field in DEB_RELATIONS.values()}
+        relations["Depends"] = list(dict.fromkeys([*relations["Depends"], *depends]))
         spec["deb"] = {
             "package_name": config.deb.package_name,
-            "depends": list(dict.fromkeys([*config.deb.depends, *depends])),
+            "relations": {field: values for field, values in relations.items() if values},
             "section": config.deb.section,
             "priority": config.deb.priority,
-            "assets": assets(package.deb_assets),
-            "postinst": postinst,
+            "assets": assets("deb"),
+            "scripts": scripts,
         }
     if config.rpm:
         spec["rpm"] = {
             "package_name": config.rpm.package_name,
             "release": config.rpm.release,
-            "requires": list(config.rpm.requires),
-            "assets": assets(package.rpm_assets),
+            "relations": {tag: list(values) for tag, values in config.rpm.relations.items()},
+            "assets": assets("rpm"),
+            "scriptlets": rpm_scriptlets(config.rpm),
         }
     return spec
 

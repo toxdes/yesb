@@ -47,27 +47,57 @@ class Build:
     args: Mapping[str, str]
 
 
+ASSET_FORMATS = ("deb", "rpm", "tar")
+
+
 @dataclass(frozen=True)
 class Asset:
+    """A file, or a directory copied file by file, installed at dest in the listed formats."""
+
     source: PurePosixPath
     dest: PurePosixPath
     mode: int
+    formats: frozenset[str]
 
 
 @dataclass(frozen=True)
 class Package:
     binary: str
-    deb_assets: tuple[Asset, ...]
-    rpm_assets: tuple[Asset, ...]
-    archive_assets: tuple[Asset, ...]
+    assets: tuple[Asset, ...]
     appimage_icon: PurePosixPath | None
     appimage_desktop: PurePosixPath | None
+
+    def assets_for(self, format):
+        return tuple(asset for asset in self.assets if format in asset.formats)
+
+
+# release.toml relationship keys and the deb control fields or RPM tags they set.
+DEB_RELATIONS = {
+    "depends": "Depends",
+    "recommends": "Recommends",
+    "suggests": "Suggests",
+    "conflicts": "Conflicts",
+    "breaks": "Breaks",
+    "provides": "Provides",
+    "replaces": "Replaces",
+}
+RPM_RELATIONS = {
+    "requires": "Requires",
+    "recommends": "Recommends",
+    "suggests": "Suggests",
+    "conflicts": "Conflicts",
+    "provides": "Provides",
+    "obsoletes": "Obsoletes",
+}
+DEB_SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
+RPM_SCRIPTS = ("pre", "post", "preun", "postun")
 
 
 @dataclass(frozen=True)
 class Deb:
     package_name: str
-    depends: tuple[str, ...]
+    relations: Mapping[str, tuple[str, ...]]
+    scripts: Mapping[str, Path]
     section: str
     priority: str
     helper_image: str | None
@@ -77,7 +107,8 @@ class Deb:
 class Rpm:
     package_name: str
     release: str
-    requires: tuple[str, ...]
+    relations: Mapping[str, tuple[str, ...]]
+    scripts: Mapping[str, Path]
     helper_image: str | None
 
 

@@ -21,9 +21,15 @@ platforms = ["linux/arm64"]
 [package]
 binary = "example"
 
-[[package.archive.assets]]
+[[package.assets]]
 source = "docs/example.1"
 dest = "/usr/share/man/man1/example.1"
+formats = ["tar"]
+
+[[package.assets]]
+source = "share"
+dest = "/usr/share/example"
+formats = ["tar"]
 
 [deb]
 [rpm]
@@ -47,39 +53,72 @@ class PackageSpecTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            spec["archive"]["assets"],
-            [{"source": "docs/example.1", "dest": "/usr/share/man/man1/example.1", "mode": 0o644}],
+            spec["tar"]["assets"],
+            [
+                {"source": "docs/example.1", "dest": "/usr/share/man/man1/example.1", "mode": 0o644},
+                {"source": "share", "dest": "/usr/share/example", "mode": 0o644},
+            ],
         )
-        self.assertIsNone(spec["deb"]["postinst"])
+        self.assertEqual(spec["deb"]["assets"], [])
+        self.assertEqual(spec["deb"]["scripts"], {})
         json.dumps(spec)
 
-    def test_deb_applies_shipped_sysusers_and_tmpfiles(self):
+    def systemd_spec(self, postinst=None):
         config = PACKAGES.replace(
             "[deb]",
-            """[[package.deb.assets]]
+            """[[package.assets]]
 source = "packaging/sysusers.conf"
 dest = "/usr/lib/sysusers.d/example.conf"
 
-[[package.deb.assets]]
+[[package.assets]]
 source = "packaging/tmpfiles.conf"
 dest = "/usr/lib/tmpfiles.d/example.conf"
 
 [deb]
 depends = ["libc6"]
-""",
+"""
+            + ('[deb.scripts]\npostinst = "packaging/postinst"\n' if postinst else ""),
         )
-        deb = package_spec(Project(self, config).config())["deb"]
+        files = {"packaging/postinst": postinst} if postinst else {}
+        return package_spec(Project(self, config, files=files).config())
+
+    def test_deb_applies_shipped_sysusers_and_tmpfiles(self):
+        deb = self.systemd_spec()["deb"]
 
         self.assertEqual(
-            deb["depends"],
+            deb["relations"]["Depends"],
             ["libc6", "systemd | systemd-standalone-sysusers | systemd-sysusers", "systemd | systemd-standalone-tmpfiles"],
         )
-        self.assertIn('\n    systemd-sysusers ${DPKG_ROOT:+--root="$DPKG_ROOT"}\n', deb["postinst"])
-        self.assertIn('systemd-tmpfiles ${DPKG_ROOT:+--root="$DPKG_ROOT"} --create example.conf\n', deb["postinst"])
-        self.assertLess(deb["postinst"].index("systemd-sysusers"), deb["postinst"].index("systemd-tmpfiles"))
+        postinst = deb["scripts"]["postinst"]
+        self.assertTrue(postinst.startswith("#!/bin/sh\n"))
+        self.assertIn('\n    systemd-sysusers ${DPKG_ROOT:+--root="$DPKG_ROOT"}\n', postinst)
+        self.assertIn('systemd-tmpfiles ${DPKG_ROOT:+--root="$DPKG_ROOT"} --create example.conf\n', postinst)
+        self.assertLess(postinst.index("systemd-sysusers"), postinst.index("systemd-tmpfiles"))
+
+    def test_project_postinst_runs_after_the_systemd_hook(self):
+        postinst = self.systemd_spec("#!/bin/sh -e\necho project\n")["deb"]["scripts"]["postinst"]
+
+        self.assertTrue(postinst.startswith("#!/bin/sh -e\ncase "))
+        self.assertTrue(postinst.endswith("esac\necho project\n"))
+
+    def test_project_postinst_must_be_sh_to_take_the_hook(self):
+        with self.assertRaisesRegex(RuntimeError, "deb.scripts.postinst: must start with #!/bin/sh"):
+            self.systemd_spec("#!/bin/bash\necho project\n")
+
+    def test_rpm_scriptlets_keep_the_interpreter_and_escape_macros(self):
+        config = PACKAGES.replace("[rpm]", '[rpm.scripts]\npost = "post.sh"\npreun = "preun.sh"\n')
+        files = {"post.sh": "#!/bin/bash\necho 100%\n", "preun.sh": "echo bye\n"}
+        scriptlets = package_spec(Project(self, config, files=files).config())["rpm"]["scriptlets"]
+
+        self.assertEqual(scriptlets, "%post -p /bin/bash\necho 100%%\n\n%preun\necho bye\n")
 
     def test_packager_writes_the_archive_named_by_the_spec(self):
-        project = Project(self, PACKAGES, files={"example": "#!/bin/sh\n", "docs/example.1": ".TH EXAMPLE 1\n"})
+        files = {
+            "example": "#!/bin/sh\n",
+            "docs/example.1": ".TH EXAMPLE 1\n",
+            "share/themes/dark.css": "body {}\n",
+        }
+        project = Project(self, PACKAGES, files=files)
         spec = package_spec(project.config())
         with tempfile.TemporaryDirectory() as directory:
             packager = Path(directory) / "packager"
@@ -113,6 +152,7 @@ depends = ["libc6"]
 
         self.assertIn("./usr/bin/example", listing.splitlines())
         self.assertIn("./usr/share/man/man1/example.1", listing.splitlines())
+        self.assertIn("./usr/share/example/themes/dark.css", listing.splitlines())
 
 
 if __name__ == "__main__":

@@ -7,8 +7,13 @@ from pathlib import Path, PurePosixPath
 
 from yesb import __version__
 from yesb.config.model import (
+    ASSET_FORMATS,
     AUR_ARCHIVES,
     BUILT_FORMATS,
+    DEB_RELATIONS,
+    DEB_SCRIPTS,
+    RPM_RELATIONS,
+    RPM_SCRIPTS,
     AptHosting,
     Arch,
     Artifact,
@@ -40,6 +45,9 @@ HOMEBREW_INSTALL_METHODS = frozenset(
     {"bin", "sbin", "lib", "libexec", "include", "share", "etc", "var", "doc", "man"}
     | {f"man{number}" for number in range(1, 10)}
 )
+_DEB_ALTERNATIVE = r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?(?: ?\((?:<<|<=|=|>=|>>) ?[A-Za-z0-9.+~:-]+\))?"
+DEB_RELATION = re.compile(rf"{_DEB_ALTERNATIVE}(?: ?\| ?{_DEB_ALTERNATIVE})*")
+RPM_RELATION = re.compile(r"[A-Za-z0-9_/][A-Za-z0-9_.+()/:-]*(?: (?:<|<=|=|>=|>) [A-Za-z0-9._+~^:-]+)?")
 _INVALID = object()
 _REQUIRED = object()
 
@@ -235,35 +243,40 @@ class _Parser:
             args=table.scalars("args"),
         )
 
-    def assets(self, table):
-        if table is None:
-            return ()
-        assets = []
-        for entry in table.tables("assets"):
-            dest = entry.str("dest", _REQUIRED)
-            if isinstance(dest, str):
-                dest = PurePosixPath(dest)
-                if not dest.is_absolute() or ".." in dest.parts:
-                    dest = entry.fail("dest", "must be an absolute package path")
-            mode = entry.int("mode", 0o644)
-            if isinstance(mode, int) and not 0 <= mode <= 0o7777:
-                mode = entry.fail("mode", "must be a file mode")
-            assets.append(Asset(source=self.relative(entry, "source"), dest=dest, mode=mode))
-            entry.close()
-        table.close()
-        return tuple(assets)
+    def asset(self, entry):
+        dest = entry.str("dest", _REQUIRED)
+        if isinstance(dest, str):
+            dest = PurePosixPath(dest)
+            if not dest.is_absolute() or ".." in dest.parts or dest == PurePosixPath("/"):
+                dest = entry.fail("dest", "must be an absolute package path")
+        mode = entry.int("mode", 0o644)
+        if isinstance(mode, int) and not 0 <= mode <= 0o7777:
+            mode = entry.fail("mode", "must be a file mode")
+        formats = entry.str_list("formats", ASSET_FORMATS)
+        if isinstance(formats, tuple):
+            if formats and set(formats) <= set(ASSET_FORMATS):
+                formats = frozenset(formats)
+            else:
+                formats = entry.fail("formats", f"must name some of: {', '.join(ASSET_FORMATS)}")
+        return Asset(source=self.relative(entry, "source"), dest=dest, mode=mode, formats=formats)
 
     def package(self, table, project_id):
         table = table or _Table({}, "package", self.problems)
         binary = table.str("binary", project_id)
         if isinstance(binary, str) and PurePosixPath(binary).name != binary:
             binary = table.fail("binary", "must be a filename")
+        for legacy in ("deb", "rpm", "archive"):
+            if table.has(legacy):
+                table.read.add(legacy)
+                table.fail(legacy, "replaced by [[package.assets]] with formats = [...]")
+        assets = []
+        for entry in table.tables("assets"):
+            assets.append(self.asset(entry))
+            entry.close()
         appimage = table.table("appimage") or _Table({}, "package.appimage", self.problems)
         package = Package(
             binary=binary,
-            deb_assets=self.assets(table.table("deb")),
-            rpm_assets=self.assets(table.table("rpm")),
-            archive_assets=self.assets(table.table("archive")),
+            assets=tuple(assets),
             appimage_icon=self.relative(appimage, "icon", None),
             appimage_desktop=self.relative(appimage, "desktop", None),
         )
@@ -271,10 +284,33 @@ class _Parser:
         table.close()
         return package
 
+    def relations(self, table, fields, grammar):
+        """Map control fields or tags to their declared values."""
+        relations = {}
+        for key, field in fields.items():
+            values = table.str_list(key)
+            if not isinstance(values, tuple):
+                continue
+            for value in values:
+                if not grammar.fullmatch(value):
+                    table.fail(key, f"invalid package relation: {value!r}")
+            if values:
+                relations[field] = values
+        return relations
+
+    def scripts(self, table, names):
+        scripts = table.table("scripts")
+        if scripts is None:
+            return {}
+        paths = {name: self.path(scripts, name, None, kind="file") for name in names if scripts.has(name)}
+        scripts.close()
+        return paths
+
     def deb(self, table, project_id):
         return Deb(
             package_name=table.str("package_name", project_id, pattern=SAFE_IDENTIFIER),
-            depends=table.str_list("depends"),
+            relations=self.relations(table, DEB_RELATIONS, DEB_RELATION),
+            scripts=self.scripts(table, DEB_SCRIPTS),
             section=table.str("section", "utils"),
             priority=table.str("priority", "optional"),
             helper_image=self.helper_image(table, "helper_image"),
@@ -284,7 +320,8 @@ class _Parser:
         return Rpm(
             package_name=table.str("package_name", project_id, pattern=SAFE_IDENTIFIER),
             release=table.str("release", "1", pattern=SAFE_VERSION),
-            requires=table.str_list("requires"),
+            relations=self.relations(table, RPM_RELATIONS, RPM_RELATION),
+            scripts=self.scripts(table, RPM_SCRIPTS),
             helper_image=self.helper_image(table, "helper_image"),
         )
 

@@ -34,7 +34,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.project.name, "example")
         self.assertEqual(config.build.archs, (Arch.AMD64, Arch.ARM64))
         self.assertEqual(config.build.output_dir, config.root / "dist")
-        self.assertEqual(config.deb.depends, ("libc6",))
+        self.assertEqual(config.deb.relations, {"Depends": ("libc6",)})
         self.assertIsNone(config.aur)
         files = {artifact_id: artifact.file for artifact_id, artifact in config.artifacts.items()}
         self.assertEqual(files["deb.arm64"], "example_1.2.3_arm64.deb")
@@ -53,6 +53,49 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertIn("deb.helper_image: must be pinned by sha256 digest", problems)
         self.assertIn("project.maintainer: required to build deb and rpm packages", problems)
+
+    def test_assets_default_to_every_format(self):
+        package = Project(
+            self,
+            PACKAGES
+            + """
+[[package.assets]]
+source = "LICENSE"
+dest = "/usr/share/licenses/example/LICENSE"
+
+[[package.assets]]
+source = "example.conf"
+dest = "/etc/example.conf"
+formats = ["deb", "rpm"]
+""",
+        ).config().package
+
+        self.assertEqual([asset.dest.name for asset in package.assets_for("tar")], ["LICENSE"])
+        self.assertEqual([asset.dest.name for asset in package.assets_for("rpm")], ["LICENSE", "example.conf"])
+
+    def test_package_model_is_validated(self):
+        problems = self.problems(
+            PACKAGES.replace('depends = ["libc6"]', 'depends = ["libc6\\nEvil: yes"]\nrecommends = ["x (>= 1)"]')
+            + """
+[deb.scripts]
+postinst = "missing.sh"
+
+[[package.deb.assets]]
+source = "a"
+dest = "/a"
+
+[[package.assets]]
+source = "b"
+dest = "/b"
+formats = ["appimage"]
+"""
+        )
+
+        self.assertIn("package.deb: replaced by [[package.assets]] with formats = [...]", problems)
+        self.assertIn("package.assets[0].formats: must name some of: deb, rpm, tar", problems)
+        self.assertIn("deb.depends: invalid package relation: 'libc6\\nEvil: yes'", problems)
+        self.assertTrue(any(problem.startswith("deb.scripts.postinst: not a file:") for problem in problems))
+        self.assertFalse(any(problem.startswith("deb.recommends") for problem in problems))
 
     def test_rejects_unknown_nested_keys(self):
         problems = self.problems('\n[hosting.apt]\nsuit = "stable"\n')

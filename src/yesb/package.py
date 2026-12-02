@@ -25,26 +25,52 @@ def source(relative):
     return path
 
 
-def install_binary(root, spec):
-    target = root / "usr/bin" / spec["binary"]
+def install_file(path, target, mode):
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source(spec["binary"]), target)
-    target.chmod(0o755)
+    shutil.copy2(path, target)
+    target.chmod(mode)
+
+
+def install_binary(root, spec):
+    install_file(source(spec["binary"]), root / "usr/bin" / spec["binary"], 0o755)
 
 
 def install_assets(root, assets):
+    """Install assets below root; return the directories that directory assets own."""
+    owned = []
     for asset in assets:
+        path = ROOT / asset["source"]
         destination = root / asset["dest"].lstrip("/")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source(asset["source"]), destination)
-        destination.chmod(asset["mode"])
+        if not path.is_dir():
+            install_file(source(asset["source"]), destination, asset["mode"])
+            continue
+        destination.mkdir(parents=True, exist_ok=True)
+        owned.append(destination)
+        for child in sorted(path.rglob("*")):
+            target = destination / child.relative_to(path)
+            if child.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                owned.append(target)
+            else:
+                install_file(child, target, asset["mode"])
+    return owned
+
+
+def package_files(root):
+    """Absolute package paths of the regular files below root."""
+    return sorted("/" + str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
+
+
+def is_config(path):
+    return path.startswith("/etc/")
 
 
 def build_deb(spec, arch, pkg):
     deb = spec["deb"]
-    (pkg / "DEBIAN").mkdir()
     install_binary(pkg, spec)
     install_assets(pkg, deb["assets"])
+    conffiles = [path for path in package_files(pkg) if is_config(path)]
+    (pkg / "DEBIAN").mkdir()
     fields = [
         f"Package: {deb['package_name']}",
         f"Version: {spec['version']}",
@@ -53,52 +79,56 @@ def build_deb(spec, arch, pkg):
         f"Section: {deb['section']}",
         f"Priority: {deb['priority']}",
     ]
-    if deb["depends"]:
-        fields.append(f"Depends: {', '.join(deb['depends'])}")
+    fields += [f"{field}: {', '.join(values)}" for field, values in deb["relations"].items()]
     fields += [f"Description: {spec['description']}", f" {spec['description']}", ""]
     (pkg / "DEBIAN/control").write_text("\n".join(fields))
-    if deb["postinst"]:
-        postinst = pkg / "DEBIAN/postinst"
-        postinst.write_text(deb["postinst"])
-        postinst.chmod(0o755)
+    if conffiles:
+        (pkg / "DEBIAN/conffiles").write_text("".join(f"{path}\n" for path in conffiles))
+    for name, text in deb["scripts"].items():
+        script = pkg / "DEBIAN" / name
+        script.write_text(text)
+        script.chmod(0o755)
     destination = OUT / arch["files"]["deb"]
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(pkg), str(destination)], check=True)
     print(f"  -> {destination}")
 
 
+def rpm_path(path):
+    """Quote a path for %files; '%' would start a macro."""
+    return '"' + path.replace("%", "%%") + '"'
+
+
 def build_rpm(spec, arch, topdir):
     rpm = spec["rpm"]
-    for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+    for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS", "STAGE"):
         (topdir / directory).mkdir()
-    assets = rpm["assets"]
-    directories = sorted({str(Path(asset["dest"]).parent) for asset in assets})
-    mkdirs = " ".join(f"%{{buildroot}}/{directory.lstrip('/')}" for directory in directories)
-    installs = "\n".join(
-        f"install -m{asset['mode']:o} {ROOT}/{asset['source']} %{{buildroot}}/{asset['dest'].lstrip('/')}"
-        for asset in assets
-    )
-    files = "\n".join(asset["dest"] for asset in assets)
-    requires = "\n".join(f"Requires:      {value}" for value in rpm["requires"])
-    binary = spec["binary"]
+    stage = topdir / "STAGE"
+    install_binary(stage, spec)
+    owned = install_assets(stage, rpm["assets"])
+    files = [f"%dir {rpm_path('/' + str(path.relative_to(stage)))}" for path in owned]
+    files += [
+        f"%config(noreplace) {rpm_path(path)}" if is_config(path) else rpm_path(path) for path in package_files(stage)
+    ]
+    relations = "\n".join(f"{tag}: {value}" for tag, values in rpm["relations"].items() for value in values)
+    newline = "\n"
     spec_text = f"""Name:           {rpm["package_name"]}
 Version:        {spec["version"]}
 Release:        {rpm["release"]}%{{?dist}}
 Summary:        {spec["description"]}
 License:        {spec["license"]}
 BuildArch:      {arch["rpm"]}
-{requires}
+{relations}
 
 %description
 {spec["description"]}
 
 %install
-mkdir -p %{{buildroot}}/usr/bin {mkdirs}
-install -m755 {source(binary)} %{{buildroot}}/usr/bin/{binary}
-{installs}
+cp -a {stage}/. %{{buildroot}}/
 
 %files
-/usr/bin/{binary}
-{files}
+{newline.join(files)}
+
+{rpm["scriptlets"]}
 """
     spec_path = topdir / "SPECS" / f"{rpm['package_name']}.spec"
     spec_path.write_text(spec_text)
@@ -114,7 +144,7 @@ install -m755 {source(binary)} %{{buildroot}}/usr/bin/{binary}
 
 def build_tar(spec, arch, pkg):
     install_binary(pkg, spec)
-    install_assets(pkg, spec["archive"]["assets"])
+    install_assets(pkg, spec["tar"]["assets"])
     destination = OUT / arch["files"]["tar"]
     subprocess.run(
         ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", str(destination), "-C", str(pkg), "."], check=True

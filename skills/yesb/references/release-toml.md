@@ -119,34 +119,34 @@ publishes.
 [package]
 binary = "myapp"                # defaults to project.id
 
-[[package.deb.assets]]
+[[package.assets]]
 source = "packaging/myapp.desktop"
 dest = "/usr/share/applications/myapp.desktop"
-mode = 0o644
+mode = 0o644                    # default
+formats = ["deb", "rpm"]        # default: deb, rpm, tar
 
-[[package.rpm.assets]]
-source = "packaging/myapp.desktop"
-dest = "/usr/share/applications/myapp.desktop"
-mode = 0o644
-
-[[package.archive.assets]]
-source = "LICENSE"
-dest = "/usr/share/licenses/myapp/LICENSE"
-mode = 0o644
+[[package.assets]]
+source = "share"                # a directory is copied file by file
+dest = "/usr/share/myapp"
 
 [package.appimage]
 icon = "packaging/myapp.png"
 desktop = "packaging/myapp.desktop"
 ```
 
-Each asset entry requires `source` and `dest`; `mode` defaults to `0o644`.
+Each asset requires `source` and `dest`. `source` is relative to the
+packaging root (`/build`). A directory source installs every file below it
+with `mode`; its directories get mode `0755` and belong to the RPM package.
+
+Files installed under `/etc` are configuration files: deb `conffiles` and RPM
+`%config(noreplace)`. Upgrades keep local edits.
 
 Packaged files are owned by `root:root`. To run a service as its own user,
 ship a `sysusers.d` file to `/usr/lib/sysusers.d/` and a `tmpfiles.d` file
-that creates its directories to `/usr/lib/tmpfiles.d/`. RPM and pacman apply
-them on install through systemd triggers; for debs, yesb generates a
-`postinst` that runs `systemd-sysusers` and `systemd-tmpfiles --create` and
-adds the matching systemd dependencies.
+that creates its directories to `/usr/lib/tmpfiles.d/`, each as a file asset.
+RPM and pacman apply them on install through systemd triggers. For debs, yesb
+adds the matching systemd dependencies and starts `postinst` with
+`systemd-sysusers` and `systemd-tmpfiles --create`.
 
 ## Debian and RPM
 
@@ -155,13 +155,27 @@ adds the matching systemd dependencies.
 package_name = "myapp"          # defaults to project.id
 section = "utils"               # default
 priority = "optional"           # default
-depends = ["libexample1"]
+depends = ["libexample1 (>= 1.2)"]
+recommends = ["less"]           # also suggests, conflicts, breaks, provides, replaces
+
+[deb.scripts]                   # preinst, postinst, prerm, postrm
+postinst = "packaging/postinst"
 
 [rpm]
 package_name = "myapp"          # defaults to project.id
 release = "1"                   # default
-requires = ["example-libs"]
+requires = ["example-libs >= 1.2"]
+recommends = ["less"]           # also suggests, conflicts, provides, obsoletes
+
+[rpm.scripts]                   # pre, post, preun, postun
+post = "packaging/post"
 ```
+
+Relationships use each format's syntax: `name (>= 1.2) | other` for deb,
+`name >= 1.2` for RPM. Script paths are relative to the project root. A deb
+`postinst` that receives the systemd lines must start with `#!/bin/sh`. An
+RPM script runs with the interpreter named by its shebang, which must not
+take arguments, or `/bin/sh` without one.
 
 The supported build platforms are `linux/amd64` and `linux/arm64`. Package
 architectures follow `[build].platforms`. RPM artifacts are named
