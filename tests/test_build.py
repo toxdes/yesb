@@ -1,7 +1,9 @@
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -166,7 +168,28 @@ depends = ["libc6"]
 
         self.assertEqual(scriptlets, "%post -p /bin/bash\necho 100%%\n\n%preun\necho bye\n")
 
-    def test_packager_writes_the_archive_named_by_the_spec(self):
+    def build_archive(self, project, spec, directory):
+        """Run package.py's tar builder in a fresh staging directory; return the archive bytes."""
+        packager, output, staging = (Path(directory) / name for name in ("packager", "output", "staging"))
+        for path in (packager, output, staging):
+            path.mkdir()
+        (packager / "package.py").write_bytes(PACKAGER.read_bytes())
+        (packager / "package-spec.json").write_text(json.dumps(spec))
+        script = (
+            "import runpy, sys; module = runpy.run_path(sys.argv[1]);"
+            "spec = __import__('json').loads(module['SPEC'].read_text());"
+            "module['build_tar'](spec, spec['archs']['arm64'], __import__('pathlib').Path(sys.argv[2]))"
+        )
+        environment = {**os.environ, "PACKAGE_ROOT": str(project.root), "OUTPUT_DIR": str(output)}
+        subprocess.run(
+            [sys.executable, "-c", script, str(packager / "package.py"), str(staging)],
+            env=environment,
+            check=True,
+            capture_output=True,
+        )
+        return (output / "example_1.2.3_arm64.tar.gz").read_bytes()
+
+    def test_packager_writes_a_reproducible_archive_named_by_the_spec(self):
         files = {
             "example": "#!/bin/sh\n",
             "docs/example.1": ".TH EXAMPLE 1\n",
@@ -174,40 +197,18 @@ depends = ["libc6"]
         }
         project = Project(self, PACKAGES, files=files)
         spec = package_spec(project.config())
-        with tempfile.TemporaryDirectory() as directory:
-            packager = Path(directory) / "packager"
-            output = Path(directory) / "output"
-            packager.mkdir()
-            (packager / "package.py").write_bytes(PACKAGER.read_bytes())
-            (packager / "package-spec.json").write_text(json.dumps(spec))
-            script = (
-                "import runpy, sys; module = runpy.run_path(sys.argv[1]);"
-                "spec = __import__('json').loads(module['SPEC'].read_text());"
-                "module['build_tar'](spec, spec['archs']['arm64'], __import__('pathlib').Path(sys.argv[2]))"
-            )
-            environment = {
-                **os.environ,
-                "PACKAGE_ROOT": str(project.root),
-                "OUTPUT_DIR": str(output),
-                "TARGETARCH": "arm64",
-            }
-            output.mkdir()
-            (Path(directory) / "staging").mkdir()
-            subprocess.run(
-                [sys.executable, "-c", script, str(packager / "package.py"), str(Path(directory) / "staging")],
-                env=environment,
-                check=True,
-                capture_output=True,
-            )
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            archive = self.build_archive(project, spec, first)
+            (project.root / "example").touch()
+            self.assertEqual(self.build_archive(project, spec, second), archive)
 
-            listing = subprocess.run(
-                ["tar", "-tzf", str(output / "example_1.2.3_arm64.tar.gz")], capture_output=True, text=True, check=True
-            ).stdout
-
-        self.assertIn("./usr/bin/example", listing.splitlines())
-        self.assertIn("./usr/share/man/man1/example.1.gz", listing.splitlines())
-        self.assertIn("./usr/share/example/themes/dark.css", listing.splitlines())
-
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            members = {member.name: member for member in tar.getmembers()}
+        self.assertIn("./usr/bin/example", members)
+        self.assertIn("./usr/share/man/man1/example.1.gz", members)
+        self.assertIn("./usr/share/example/themes/dark.css", members)
+        metadata = {(member.mtime, member.uid, member.gid) for member in members.values()}
+        self.assertEqual(metadata, {(spec["source_date_epoch"], 0, 0)})
 
 if __name__ == "__main__":
     unittest.main()

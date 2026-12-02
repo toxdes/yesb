@@ -42,6 +42,10 @@ a `%changelog`. Each changelog has one entry for the release, dated from
 `SOURCE_DATE_EPOCH`, else the last commit. Man and info pages are compressed
 with `gzip -9n`.
 
+Builds are reproducible: every packaged file and directory carries that same
+time, and directories are mode `0755`. One commit builds identical debs,
+RPMs, and archives.
+
 ## Build
 
 ```toml

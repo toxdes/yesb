@@ -28,6 +28,7 @@
 
 - `yesb lint` checks debs with lintian, RPMs with rpmlint, and AUR recipes with namcap; `[[package.lint.overrides]]` accepts a tag with a reason.
 - Debs ship a copyright file and changelog, with license text from `[project].license_file`, and md5sums. RPMs carry `URL` and `%changelog`.
+- Debs, RPMs, and archives are reproducible: one commit builds identical bytes. File times are the release time, directories are mode `0755`, and `SOURCE_DATE_EPOCH` overrides the release time.
 - Assets may be directories, installed file by file.
 - `[deb]` and `[rpm]` accept more relationships, such as `recommends`, `conflicts`, and `provides`, and maintainer scripts under `[deb.scripts]` and `[rpm.scripts]`.
 - Debs that ship `/usr/lib/sysusers.d` or `/usr/lib/tmpfiles.d` files get a `postinst` that applies them, and depend on systemd's providers for those tools.

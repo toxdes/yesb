@@ -75,6 +75,15 @@ def stage(root, spec, assets):
     return owned
 
 
+def normalize(root, spec):
+    """Give every path below root the release time, and directories mode 0755, for reproducible packages."""
+    epoch = spec["source_date_epoch"]
+    for path in [root, *root.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o755)
+        os.utime(path, (epoch, epoch), follow_symlinks=False)
+
+
 def package_files(root):
     """Absolute package paths of the regular files below root."""
     return sorted("/" + str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
@@ -125,6 +134,7 @@ def build_deb(spec, arch, pkg):
         script = pkg / "DEBIAN" / name
         script.write_text(text)
         script.chmod(0o755)
+    normalize(pkg, spec)
     destination = OUT / arch["files"]["deb"]
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(pkg), str(destination)], check=True)
     print(f"  -> {destination}")
@@ -135,12 +145,24 @@ def rpm_path(path):
     return '"' + path.replace("%", "%%") + '"'
 
 
+REPRODUCIBLE_RPM = [
+    f"--define={macro}"
+    for macro in (
+        "dist %{nil}",
+        "_buildhost reproducible",
+        "use_source_date_epoch_as_buildtime 1",
+        "clamp_mtime_to_source_date_epoch 1",
+    )
+]
+
+
 def build_rpm(spec, arch, topdir):
     rpm = spec["rpm"]
     for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS", "STAGE"):
         (topdir / directory).mkdir()
     staged = topdir / "STAGE"
     owned = stage(staged, spec, rpm["assets"])
+    normalize(staged, spec)
     files = [f"%dir {rpm_path('/' + str(path.relative_to(staged)))}" for path in owned]
     files += [rpm_file(path) for path in package_files(staged)]
     relations = "\n".join(f"{tag}: {value}" for tag, values in rpm["relations"].items() for value in values)
@@ -170,7 +192,7 @@ cp -a {staged}/. %{{buildroot}}/
     spec_path = topdir / "SPECS" / f"{rpm['package_name']}.spec"
     spec_path.write_text(spec_text)
     subprocess.run(
-        ["rpmbuild", "-bb", "--define", f"_topdir {topdir}", "--define", "dist %{nil}", str(spec_path)],
+        ["rpmbuild", "-bb", *REPRODUCIBLE_RPM, "--define", f"_topdir {topdir}", str(spec_path)],
         check=True,
     )
     name = arch["files"]["rpm"]
@@ -181,10 +203,11 @@ cp -a {staged}/. %{{buildroot}}/
 
 def build_tar(spec, arch, pkg):
     stage(pkg, spec, spec["tar"]["assets"])
+    normalize(pkg, spec)
     destination = OUT / arch["files"]["tar"]
-    subprocess.run(
-        ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", str(destination), "-C", str(pkg), "."], check=True
-    )
+    ownership = ["--owner=0", "--group=0", "--numeric-owner"]
+    archive = ["--format=gnu", "--sort=name", "--use-compress-program=gzip -9n", "-cf", str(destination)]
+    subprocess.run(["tar", *ownership, *archive, "-C", str(pkg), "."], check=True)
     print(f"  -> {destination}")
 
 
@@ -269,6 +292,7 @@ def build_appimage(spec, arch, staging):
 
 def main():
     spec = json.loads(SPEC.read_text())
+    os.environ["SOURCE_DATE_EPOCH"] = str(spec["source_date_epoch"])
     target = os.environ.get("TARGETARCH", "amd64")
     arch = spec["archs"].get(target, {"files": {}})
     OUT.mkdir(parents=True, exist_ok=True)

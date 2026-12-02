@@ -146,6 +146,7 @@ def package_spec(config):
         "long_description": project.long_description,
         "maintainer": project.maintainer,
         "license": project.license,
+        "source_date_epoch": timestamp,
         "archs": archs,
         "tar": {"assets": assets("tar")},
         "appimage": {"icon": optional(package.appimage_icon), "desktop": optional(package.appimage_desktop)},
