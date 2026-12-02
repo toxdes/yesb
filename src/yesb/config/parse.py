@@ -1,0 +1,521 @@
+"""Parse release.toml into the typed model, reporting every problem at once."""
+
+import difflib
+import re
+import tomllib
+from pathlib import Path, PurePosixPath
+
+from yesb import __version__
+from yesb.config.model import (
+    AptHosting,
+    Arch,
+    Artifact,
+    Asset,
+    Aur,
+    AurHosting,
+    Build,
+    Config,
+    Deb,
+    Docker,
+    Homebrew,
+    HomebrewArchive,
+    HomebrewAsset,
+    Hosting,
+    Package,
+    Project,
+    Rpm,
+)
+from yesb.paths import safe_object_path
+
+SAFE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9+_.-]*")
+SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._~]*")
+PINNED_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*@sha256:[0-9a-f]{64}")
+DOCKER_IMAGE = re.compile(r"[a-z0-9](?:[a-z0-9._/-]*[a-z0-9])?")
+HOMEBREW_INSTALL_METHODS = frozenset(
+    {"bin", "sbin", "lib", "libexec", "include", "share", "etc", "var", "doc", "man"}
+    | {f"man{number}" for number in range(1, 10)}
+)
+_INVALID = object()
+_REQUIRED = object()
+
+
+class ConfigError(Exception):
+    """release.toml is invalid. Each entry of problems is one diagnostic."""
+
+    def __init__(self, path, problems):
+        self.path = path
+        self.problems = problems
+        super().__init__("\n".join(f"{path}: {problem}" for problem in problems))
+
+
+class _Table:
+    """A TOML table that records type errors and rejects keys nobody read."""
+
+    def __init__(self, data, label, problems):
+        self.data = data
+        self.label = label
+        self.problems = problems
+        self.read = set()
+
+    def key(self, name):
+        return f"{self.label}.{name}" if self.label else name
+
+    def fail(self, name, message):
+        self.problems.append(f"{self.key(name)}: {message}")
+        return _INVALID
+
+    def has(self, name):
+        return name in self.data
+
+    def _get(self, name, kind, description, default):
+        self.read.add(name)
+        if name not in self.data:
+            if default is _REQUIRED:
+                return self.fail(name, "required")
+            return default
+        value = self.data[name]
+        if not isinstance(value, kind) or isinstance(value, bool) != (kind is bool):
+            return self.fail(name, f"must be {description}")
+        return value
+
+    def str(self, name, default=None, *, pattern=None):
+        value = self._get(name, str, "a string", default)
+        if not isinstance(value, str):
+            return value
+        if not value.strip():
+            return self.fail(name, "must not be empty")
+        if pattern is not None and not pattern.fullmatch(value):
+            return self.fail(name, "contains unsupported characters")
+        return value
+
+    def bool(self, name, default):
+        return self._get(name, bool, "true or false", default)
+
+    def int(self, name, default):
+        return self._get(name, int, "an integer", default)
+
+    def str_list(self, name, default=()):
+        values = self._get(name, list, "an array of strings", default)
+        if values is _INVALID or values is default:
+            return values
+        if any(not isinstance(value, str) or not value.strip() for value in values):
+            return self.fail(name, "must contain only non-empty strings")
+        return tuple(values)
+
+    def scalars(self, name):
+        values = self._get(name, dict, "a table", {})
+        if values is _INVALID:
+            return values
+        if any(not isinstance(value, (str, int, float, bool)) for value in values.values()):
+            return self.fail(name, "must contain only scalar values")
+        return {key: str(value) for key, value in values.items()}
+
+    def table(self, name):
+        """Return a sub-table, or None when absent."""
+        value = self._get(name, dict, "a table", None)
+        if not isinstance(value, dict):
+            return None
+        return _Table(value, self.key(name), self.problems)
+
+    def tables(self, name):
+        values = self._get(name, list, "an array of tables", [])
+        if values is _INVALID:
+            return []
+        tables = []
+        for index, value in enumerate(values):
+            label = f"{self.key(name)}[{index}]"
+            if not isinstance(value, dict):
+                self.problems.append(f"{label}: must be a table")
+                continue
+            tables.append(_Table(value, label, self.problems))
+        return tables
+
+    def close(self):
+        """Report keys that no parser consumed."""
+        for name in sorted(set(self.data) - self.read):
+            hint = difflib.get_close_matches(name, sorted(self.read), n=1)
+            suffix = f" (did you mean '{hint[0]}'?)" if hint else ""
+            self.problems.append(f"{self.key(name)}: unknown key{suffix}")
+
+
+class _Parser:
+    def __init__(self, root, problems):
+        self.root = root
+        self.problems = problems
+
+    def path(self, table, name, default, *, kind=None, allow_root=False):
+        """Resolve a project-relative path that must stay inside the project."""
+        value = table.str(name, default)
+        if not isinstance(value, str):
+            return value
+        raw = Path(value)
+        resolved = (self.root / raw).resolve()
+        if raw.is_absolute():
+            return table.fail(name, "must be relative to the project root")
+        if not resolved.is_relative_to(self.root) or (resolved == self.root and not allow_root):
+            return table.fail(name, "must stay inside the project root")
+        if kind == "file" and not resolved.is_file():
+            return table.fail(name, f"not a file: {resolved}")
+        if kind == "directory" and not resolved.is_dir():
+            return table.fail(name, f"not a directory: {resolved}")
+        return resolved
+
+    def relative(self, table, name, default=_REQUIRED):
+        """A path below a packaging root, such as /build or an archive."""
+        value = table.str(name, default)
+        if not isinstance(value, str):
+            return value
+        path = PurePosixPath(value)
+        if path.is_absolute() or ".." in path.parts:
+            return table.fail(name, "must be a relative path without '..'")
+        return path
+
+    def object_prefix(self, table, name, default):
+        value = table.str(name, default)
+        if isinstance(value, str):
+            try:
+                safe_object_path(value)
+            except RuntimeError:
+                return table.fail(name, "must be a safe object prefix")
+        return value
+
+    def archs(self, table, name):
+        platforms = table.str_list(name, ("linux/amd64",))
+        if platforms is _INVALID:
+            return ()
+        archs = []
+        for platform in platforms:
+            try:
+                archs.append(Arch.from_platform(platform))
+            except ValueError:
+                supported = ", ".join(arch.platform for arch in Arch)
+                table.fail(name, f"unsupported platform {platform!r}; supported: {supported}")
+        if not archs:
+            table.fail(name, "must not be empty")
+        elif len(set(archs)) != len(archs):
+            table.fail(name, "must not repeat a platform")
+        return tuple(archs)
+
+    def helper_image(self, table, name, default=None):
+        value = table.str(name, default)
+        if isinstance(value, str) and not PINNED_IMAGE.fullmatch(value):
+            return table.fail(name, "must be pinned by sha256 digest")
+        return value
+
+    def project(self, table):
+        project_id = table.str("id", _REQUIRED, pattern=SAFE_IDENTIFIER)
+        version_file = self.path(table, "version_file", _REQUIRED, kind="file")
+        version = _INVALID
+        if isinstance(version_file, Path):
+            version = version_file.read_text().strip()
+            if not SAFE_VERSION.fullmatch(version):
+                version = table.fail("version_file", f"unsupported version {version!r}")
+        return Project(
+            id=project_id,
+            name=table.str("name", project_id),
+            version=version,
+            description=table.str("description"),
+            maintainer=table.str("maintainer"),
+            homepage=table.str("homepage"),
+            repository=table.str("repository"),
+            license=table.str("license"),
+        )
+
+    def build(self, table):
+        return Build(
+            dockerfile=self.path(table, "dockerfile", "Dockerfile"),
+            context=self.path(table, "context", ".", kind="directory", allow_root=True),
+            output_dir=self.path(table, "output_dir", "dist"),
+            archs=self.archs(table, "platforms"),
+            args=table.scalars("args"),
+        )
+
+    def assets(self, table):
+        if table is None:
+            return ()
+        assets = []
+        for entry in table.tables("assets"):
+            dest = entry.str("dest", _REQUIRED)
+            if isinstance(dest, str):
+                dest = PurePosixPath(dest)
+                if not dest.is_absolute() or ".." in dest.parts:
+                    dest = entry.fail("dest", "must be an absolute package path")
+            mode = entry.int("mode", 0o644)
+            if isinstance(mode, int) and not 0 <= mode <= 0o7777:
+                mode = entry.fail("mode", "must be a file mode")
+            assets.append(Asset(source=self.relative(entry, "source"), dest=dest, mode=mode))
+            entry.close()
+        table.close()
+        return tuple(assets)
+
+    def package(self, table, project_id):
+        table = table or _Table({}, "package", self.problems)
+        binary = table.str("binary", project_id)
+        if isinstance(binary, str) and PurePosixPath(binary).name != binary:
+            binary = table.fail("binary", "must be a filename")
+        appimage = table.table("appimage") or _Table({}, "package.appimage", self.problems)
+        package = Package(
+            binary=binary,
+            deb_assets=self.assets(table.table("deb")),
+            rpm_assets=self.assets(table.table("rpm")),
+            archive_assets=self.assets(table.table("archive")),
+            appimage_icon=self.relative(appimage, "icon", None),
+            appimage_desktop=self.relative(appimage, "desktop", None),
+        )
+        appimage.close()
+        table.close()
+        return package
+
+    def deb(self, table, project_id):
+        return Deb(
+            package_name=table.str("package_name", project_id, pattern=SAFE_IDENTIFIER),
+            depends=table.str_list("depends"),
+            section=table.str("section", "utils"),
+            priority=table.str("priority", "optional"),
+            helper_image=self.helper_image(table, "helper_image"),
+        )
+
+    def rpm(self, table, project_id):
+        return Rpm(
+            package_name=table.str("package_name", project_id, pattern=SAFE_IDENTIFIER),
+            release=table.str("release", "1", pattern=SAFE_VERSION),
+            requires=table.str_list("requires"),
+            helper_image=self.helper_image(table, "helper_image"),
+        )
+
+    def artifacts(self, table, version):
+        if table is None:
+            return ()
+        artifacts = []
+        names = set()
+        for entry in table.tables("artifacts"):
+            name = entry.str("name", _REQUIRED)
+            if isinstance(name, str):
+                name = _render(entry, "name", name, version)
+            if isinstance(name, str):
+                if PurePosixPath(name).name != name or name in {".", ".."} or "\\" in name:
+                    name = entry.fail("name", "must be a filename")
+                elif name in names:
+                    name = entry.fail("name", "duplicates another artifact")
+                names.add(name)
+            source = None
+            if entry.has("source"):
+                source = self.path(entry, "source", _REQUIRED)
+            artifacts.append(
+                Artifact(
+                    name=name,
+                    source=source,
+                    platform=entry.str("platform", pattern=SAFE_IDENTIFIER),
+                    architecture=entry.str("architecture", pattern=SAFE_IDENTIFIER),
+                )
+            )
+            entry.close()
+        table.close()
+        return tuple(artifacts)
+
+    def hosting(self, table, project):
+        table = table or _Table({}, "hosting", self.problems)
+        url = table.str("public_base_url")
+        if isinstance(url, str) and not url.startswith("https://"):
+            url = table.fail("public_base_url", "must be an https:// URL")
+        apt = table.table("apt") or _Table({}, "hosting.apt", self.problems)
+        aur = table.table("aur") or _Table({}, "hosting.aur", self.problems)
+        hosting = Hosting(
+            public_base_url=url,
+            release_prefix=self.object_prefix(table, "release_prefix", "releases"),
+            apt_prefix=self.object_prefix(table, "apt_prefix", "apt"),
+            rpm_prefix=self.object_prefix(table, "rpm_prefix", "rpm"),
+            apt=AptHosting(
+                suite=apt.str("suite", "stable", pattern=SAFE_IDENTIFIER),
+                component=apt.str("component", "main", pattern=SAFE_IDENTIFIER),
+                origin=_single_line(apt, "origin", project.id),
+                label=_single_line(apt, "label", project.name),
+            ),
+            aur=AurHosting(
+                host=aur.str("host", "aur.archlinux.org", pattern=re.compile(r"[A-Za-z0-9.-]+")),
+                ssh_user=aur.str("ssh_user", "aur", pattern=re.compile(r"[A-Za-z0-9_-]+")),
+                maintainer=aur.str("maintainer", project.maintainer),
+            ),
+        )
+        apt.close()
+        aur.close()
+        table.close()
+        return hosting
+
+    def aur(self, table, project):
+        aur = Aur(
+            srcinfo_helper_image=self.helper_image(table, "srcinfo_helper_image", _REQUIRED),
+            package_name=table.str("package_name", project.id, pattern=SAFE_IDENTIFIER),
+            binary_package=table.str("binary_package", f"{project.id}-bin", pattern=SAFE_IDENTIFIER),
+            git_package=table.str("git_package", f"{project.id}-git", pattern=SAFE_IDENTIFIER),
+            source_pkgbuild=self.path(table, "source_pkgbuild", None, kind="file"),
+            git_pkgbuild=self.path(table, "git_pkgbuild", None, kind="file"),
+            binary=table.bool("binary", False),
+            depends=table.str_list("depends"),
+            provides=table.str_list("provides", None),
+            conflicts=table.str_list("conflicts", None),
+        )
+        names = (aur.binary_package, aur.git_package)
+        settled = all(isinstance(value, str) for value in (project.version, *names)) and _INVALID not in (
+            aur.provides,
+            aur.conflicts,
+        )
+        if settled:
+            for package_name in names:
+                try:
+                    aur.relationships(project.version, package_name)
+                except ValueError as error:
+                    if f"aur.{error}" not in self.problems:
+                        self.problems.append(f"aur.{error}")
+        return aur
+
+    def homebrew(self, table, package, artifacts, version):
+        by_name = {artifact.name: artifact for artifact in artifacts}
+        tap = table.str("tap", _REQUIRED, pattern=re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
+        default_remote = None
+        if isinstance(tap, str):
+            owner, repository = tap.split("/", 1)
+            default_remote = f"git@github.com:{owner}/homebrew-{repository}.git"
+        assets = []
+        for entry in table.tables("assets"):
+            destination = entry.str("destination", _REQUIRED)
+            if isinstance(destination, str) and destination not in HOMEBREW_INSTALL_METHODS:
+                methods = ", ".join(sorted(HOMEBREW_INSTALL_METHODS))
+                destination = entry.fail("destination", f"must be one of: {methods}")
+            assets.append(HomebrewAsset(source=str(self.relative(entry, "source")), destination=destination))
+            entry.close()
+        archives = []
+        for entry in table.tables("archives"):
+            artifact = entry.str("artifact", _REQUIRED)
+            if isinstance(artifact, str):
+                artifact = by_name.get(_render(entry, "artifact", artifact, version)) or entry.fail(
+                    "artifact", "must name a [[release.artifacts]] entry"
+                )
+            architecture = entry.str("architecture", _REQUIRED)
+            if isinstance(architecture, str) and architecture not in {"x86_64", "arm64", "universal"}:
+                architecture = entry.fail("architecture", "must be x86_64, arm64, or universal")
+            url = entry.str("url", _REQUIRED)
+            if isinstance(url, str):
+                url = _render(entry, "url", url, version)
+            if isinstance(url, str) and not url.startswith("https://"):
+                url = entry.fail("url", "must be an https:// URL")
+            archives.append(HomebrewArchive(artifact=artifact, architecture=architecture, url=url))
+            entry.close()
+        architectures = [archive.architecture for archive in archives]
+        if architectures != ["universal"] and sorted(architectures) != ["arm64", "x86_64"]:
+            table.fail("archives", "must provide x86_64 and arm64, or one universal archive")
+        binary = self.relative(table, "binary", package.binary)
+        return Homebrew(
+            tap=tap,
+            formula=table.str("formula", _REQUIRED, pattern=re.compile(r"[a-z0-9][a-z0-9+._-]*")),
+            remote=table.str("remote", default_remote),
+            branch=table.str("branch", "main"),
+            binary=str(binary),
+            assets=tuple(assets),
+            archives=tuple(archives),
+        )
+
+    def docker(self, table):
+        image = table.str("image", _REQUIRED)
+        if isinstance(image, str) and (
+            not DOCKER_IMAGE.fullmatch(image) or "//" in image or ".." in image or ":" in image.rsplit("/", 1)[-1]
+        ):
+            image = table.fail("image", "must be an OCI image name without a tag or digest")
+        return Docker(
+            image=image,
+            dockerfile=self.path(table, "dockerfile", "Dockerfile.runtime", kind="file"),
+            context=self.path(table, "context", ".", kind="directory", allow_root=True),
+            archs=self.archs(table, "platforms"),
+            target=table.str("target", pattern=SAFE_IDENTIFIER),
+            publish_latest=table.bool("publish_latest", False),
+            args=table.scalars("args"),
+        )
+
+
+def _render(table, name, template, version):
+    """Expand {version}, the only placeholder release.toml supports."""
+    try:
+        rendered = template.format(version=version)
+    except (IndexError, KeyError, ValueError):
+        rendered = None
+    if rendered is None or "{" in rendered or "}" in rendered:
+        return table.fail(name, "may only contain the {version} placeholder")
+    return rendered
+
+
+def _single_line(table, name, default):
+    value = table.str(name, default)
+    if isinstance(value, str) and any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return table.fail(name, "must not contain control characters")
+    return value
+
+
+def load_config(path):
+    """Read and validate a release.toml file."""
+    path = Path(path).resolve()
+    try:
+        with path.open("rb") as file:
+            data = tomllib.load(file)
+    except FileNotFoundError:
+        raise ConfigError(path, ["not found"]) from None
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(path, [str(error)]) from None
+    return parse_config(data, path.parent, path)
+
+
+def parse_config(data, root, path="release.toml"):
+    problems = []
+    top = _Table(data, "", problems)
+    pin = top.str("yesb", _REQUIRED)
+    if isinstance(pin, str) and pin != __version__:
+        raise ConfigError(
+            path,
+            [f"requires yesb {pin}; running {__version__}\n       run: uvx yesb@{pin} ..."],
+        )
+    project_table = top.table("project")
+    if project_table is None:
+        raise ConfigError(path, ["project: required"])
+
+    parser = _Parser(root.resolve(), problems)
+    project = parser.project(project_table)
+    project_table.close()
+
+    def section(name, parse, *args):
+        table = top.table(name)
+        if table is None:
+            return None
+        value = parse(table, *args)
+        table.close()
+        return value
+
+    build = section("build", parser.build) or parser.build(_Table({}, "build", problems))
+    package = parser.package(top.table("package"), project.id)
+    deb = section("deb", parser.deb, project.id)
+    rpm = section("rpm", parser.rpm, project.id)
+    artifacts = parser.artifacts(top.table("release"), project.version)
+    hosting = parser.hosting(top.table("hosting"), project)
+    aur = section("aur", parser.aur, project)
+    homebrew = section("homebrew", parser.homebrew, package, artifacts, project.version)
+    docker = section("docker", parser.docker)
+    top.close()
+
+    if deb or rpm:
+        for name in ("description", "maintainer", "license"):
+            if getattr(project, name) is None:
+                problems.append(f"project.{name}: required to build deb and rpm packages")
+
+    if problems:
+        raise ConfigError(path, problems)
+    return Config(
+        root=root.resolve(),
+        project=project,
+        build=build,
+        package=package,
+        deb=deb,
+        rpm=rpm,
+        artifacts=artifacts,
+        hosting=hosting,
+        aur=aur,
+        homebrew=homebrew,
+        docker=docker,
+    )

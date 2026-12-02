@@ -1,6 +1,13 @@
 # `release.toml` reference
 
-Paths are relative to the directory containing `release.toml` and must remain
+The first line pins the yesb version; yesb refuses to run under any other
+version:
+
+```toml
+yesb = "0.1.0"
+```
+
+Unknown sections and keys are errors. Paths are relative to the directory containing `release.toml` and must remain
 inside that project directory. Package asset destinations are absolute paths
 inside the package and must not contain `..`.
 
@@ -20,8 +27,8 @@ repository = "https://github.com/example/myapp"
 license = "MIT"
 ```
 
-Package creation also expects `description`, `maintainer`, and `license` when
-the corresponding DEB or RPM output is built. AUR metadata uses `homepage`,
+`description`, `maintainer`, and `license` are required when `[deb]` or
+`[rpm]` is present. AUR metadata uses `homepage`,
 falling back to `repository`.
 
 ## Build
@@ -39,12 +46,12 @@ EXAMPLE = "value"
 
 Yesb always supplies default `VERSION` and `GIT_SHA` build arguments unless
 they are explicitly set in `[build.args]`. It supplies `INCLUDE_APPIMAGE=1`
-when requested on the command line.
+for `yesb build --include-appimage`.
 
 ## Docker images
 
-Docker image publishing is optional and independent of `build_all.py` and the
-other release publishers. Configure the project's runtime image separately:
+Docker image publishing is optional and independent of `yesb build` and the
+other publish targets. Configure the project's runtime image separately:
 
 ```toml
 [docker]
@@ -63,10 +70,10 @@ The publisher always pushes `<image>:<project version>`. When
 `publish_latest = true`, it also pushes `<image>:latest`, moving that mutable
 alias to the current release. Registry credentials are not stored in the
 manifest and must already be configured with Docker. Run
-`release_docker.py --dry-run` to inspect the command without publishing.
+`yesb publish docker --dry-run` to print the command without publishing.
 
 The runtime Dockerfile and its contents remain project-specific. This section
-does not change the packaging Dockerfile used by `build_all.py`.
+does not change the packaging Dockerfile used by `yesb build`.
 
 ## Release artifacts
 
@@ -88,11 +95,11 @@ name = "myapp-{version}-amd64.AppImage"      # emitted by --include-appimage
 ```
 
 `name` is the final filename and may contain the `{version}` placeholder.
-When `source` is set, `build_all.py` copies that project-relative file into the
+When `source` is set, `yesb build` copies that project-relative file into the
 build output. When it is omitted, the project can emit the named file through a
-separate build step before running `release_direct.py`. `build_all.py` leaves
+separate build step before running `yesb publish direct`. `yesb build` leaves
 such source-less artifacts independent of its Docker output. `platform` and
-`architecture` are optional descriptive metadata. `release_direct.py` uploads
+`architecture` are optional descriptive metadata. `yesb publish direct` uploads
 every configured artifact to the `[hosting].release_prefix` prefix and also
 publishes a matching `.sha256` file.
 
@@ -129,7 +136,6 @@ Each asset entry requires `source` and `dest`; `mode` defaults to `0o644`.
 ```toml
 [deb]
 package_name = "myapp"          # defaults to project.id
-architectures = ["amd64"]       # default for repository publishing
 section = "utils"               # default
 priority = "optional"           # default
 depends = ["libexample1"]
@@ -140,9 +146,8 @@ release = "1"                   # default
 requires = ["example-libs"]
 ```
 
-The supported build platforms are `linux/amd64` and `linux/arm64`; use
-`deb.architectures = ["amd64", "arm64"]` in the same order when both are
-requested. RPM artifacts are named
+The supported build platforms are `linux/amd64` and `linux/arm64`. Package
+architectures follow `[build].platforms`. RPM artifacts are named
 `package-version-release.x86_64.rpm` or `package-version-release.aarch64.rpm`.
 
 ## Hosting and AUR
@@ -171,17 +176,21 @@ source_pkgbuild = "packaging/PKGBUILD.source" # optional tagged stable source re
 git_pkgbuild = "packaging/PKGBUILD"
 git_package = "myapp-git"        # defaults to <project.id>-git
 binary_package = "myapp-bin"     # defaults to <project.id>-bin
+binary = true                    # publish binary_package; default false
 depends = ["example-lib"]
 ```
 
-`public_base_url` is required for usable generated binary AUR download URLs.
-Binary AUR publishing expects both amd64 and arm64 release archives.
+`yesb publish aur` publishes every configured package: the stable source
+recipe when `source_pkgbuild` is set, the development recipe when
+`git_pkgbuild` is set, and the generated binary recipe when `binary = true`.
+Unchanged recipes are not pushed. The binary package requires
+`public_base_url` and both amd64 and arm64 release archives.
 Use `myapp` for tagged stable source builds, `myapp-bin` for the prebuilt
 release, and `myapp-git` for development source. `source_pkgbuild` is optional;
 its project-owned recipe must pin the release tag, use the canonical package
 name and omit `pkgver()`. Yesb updates its static version before publishing.
-`--type source` needs no binary archives or R2 credentials. The default `all`
-publishes every configured variant; legacy `both` still means `git` plus `bin`.
+Without `binary = true`, AUR publishing needs no release archives or R2
+credentials.
 
 The `-bin` and `-git` variants default to providing the canonical package at the published
 version and conflicting with its unversioned name. A generated `myapp-bin`
@@ -224,7 +233,7 @@ url = "https://packages.example.com/releases/myapp-{version}-macos-arm64.zip"
 ```
 
 Archives must name entries from `[[release.artifacts]]`. Provide both Intel and
-Apple Silicon archives, or one `universal` archive. `release_homebrew.py`
+Apple Silicon archives, or one `universal` archive. `yesb publish homebrew`
 calculates checksums locally, writes `Formula/myapp.rb`, and pushes the tap; it
 does not upload files or require R2 credentials. Optional `[[homebrew.assets]]`
 entries install additional archive contents with standard Homebrew methods,
@@ -244,7 +253,7 @@ helper_image = "docker.io/yourorg/yesb-rpm-helper@sha256:<64 lowercase hex digit
 srcinfo_helper_image = "docker.io/yourorg/yesb-aur-helper@sha256:<64 lowercase hex digits>"
 ```
 
-Each setting is required only for its publisher operation. Images must be pinned
+`apt` and `rpm` are publish targets only when their `helper_image` is set. Images must be pinned
 by digest; mutable tags are rejected. Build, direct, Homebrew and Docker-image
 operations do not require these settings. Updating an existing manifest requires
 adding the corresponding helper reference; there is no host-packaging-tool

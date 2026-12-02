@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "yesb"
+dynamic = ["version"]
+description = "Build and publish application releases: deb, rpm, AUR, Homebrew, direct downloads, and Docker images."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["boto3"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Build Tools",
+    "Topic :: System :: Software Distribution",
+]
+
+[project.urls]
+Repository = "https://github.com/toxdes/yesb"
+
+[project.scripts]
+yesb = "yesb.cli:main"
+
+[tool.hatch.version]
+path = "src/yesb/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/yesb", "tests", "README.md", "CHANGELOG.md", "LICENSE"]

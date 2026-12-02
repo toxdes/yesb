@@ -6,19 +6,27 @@ archive, optional AppImage, and other release artifacts, then publishes package
 repositories, direct downloads, optional Docker images, and AUR packages when
 needed.
 
-The intended setup is to add Yesb as a submodule. The application keeps its
-own `release.toml`, version file, and Dockerfile, so release policy stays with
-the project being released.
+Yesb is a command-line tool. Each application keeps its own `release.toml`,
+version file, and Dockerfile, so release policy stays with the project being
+released.
 
 ## Setup
 
+Run Yesb without installing it, pinned to the version in `release.toml`:
+
 ```sh
-git submodule add https://github.com/toxdes/yesb.git yesb
+uvx yesb@0.1.0 --help
 ```
+
+`pipx install yesb==0.1.0` or `pip install --user yesb==0.1.0` work without uv.
+Yesb runs outside the application's environment; do not add it to the
+project's dependencies.
 
 Create `release.toml` in the application root:
 
 ```toml
+yesb = "0.1.0"
+
 [project]
 id = "myapp"
 name = "My App"
@@ -37,44 +45,54 @@ platforms = ["linux/amd64", "linux/arm64"]
 [package]
 binary = "myapp"
 
-[docker]
-image = "docker.io/yourorg/myapp"
-dockerfile = "Dockerfile.runtime"
-platforms = ["linux/amd64", "linux/arm64"]
-publish_latest = false
-
 [deb]
 helper_image = "docker.io/yourorg/yesb-apt-helper@sha256:<64 lowercase hex digits>"
 package_name = "myapp"
-architectures = ["amd64", "arm64"]
 
 [rpm]
 helper_image = "docker.io/yourorg/yesb-rpm-helper@sha256:<64 lowercase hex digits>"
 package_name = "myapp"
 
-[release]
 [[release.artifacts]]
 source = "artifacts/myapp-windows.zip"
 name = "myapp-{version}-windows.zip"
 platform = "windows"                    # optional metadata
 architecture = "x86_64"                 # optional metadata
 
-[aur]
-srcinfo_helper_image = "docker.io/toxdes/yesb-aur-helper@sha256:<64 lowercase hex digits>"
-
 [hosting]
 public_base_url = "https://packages.example.com"
 ```
 
+The `yesb` line pins the tool: any other Yesb version refuses to run and prints
+the `uvx` command for the pinned one. Unknown sections and keys are errors.
+`yesb check` validates the manifest and required tools.
+
 The Dockerfile must use `TARGETARCH` and accept the `VERSION` and `GIT_SHA`
-build arguments. A packaging stage can call `yesb/package.py` to write `.deb`,
-`.rpm`, and `.tar.gz` files to `/output`; the final stage must export the
-contents of that directory at its filesystem root.
+build arguments. `yesb build` passes its packager as the `yesb` build context;
+the packaging stage runs it and the final stage exports `/output` at its
+filesystem root:
+
+```dockerfile
+FROM debian:trixie-slim AS package
+RUN apt-get update && apt-get install -y --no-install-recommends python3 dpkg rpm \
+    && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
+WORKDIR /build
+COPY --from=app /app/myapp ./
+COPY --from=yesb / /yesb/
+RUN python3 /yesb/package.py
+
+FROM scratch
+COPY --from=package /output/ /
+```
+
+`package.py` reads a `package-spec.json` that `yesb build` resolves from
+`release.toml`; it needs only `python3`, `dpkg-deb`, `rpmbuild`, and `tar`.
 
 Build from the application root:
 
 ```sh
-./yesb/build_all.py
+yesb build
 ```
 
 Artifacts and SHA-256 checksum files are written to `dist/` by default. Add
@@ -82,19 +100,26 @@ Artifacts and SHA-256 checksum files are written to `dist/` by default. Add
 and runtime. Projects may declare externally-built files in
 `[[release.artifacts]]`; those files are copied into `dist/` after the Docker
 build when a `source` is configured. Source-less artifacts are useful when a
-project's own build step emits files into `dist/`; `build_all.py` leaves those
-independent artifacts alone, while `release_direct.py` requires every declared
-artifact to be present before uploading. Optional `platform` and
+project's own build step emits files into `dist/`; `yesb build` leaves those
+independent artifacts alone, while `yesb publish direct` requires every
+declared artifact to be present before uploading. Optional `platform` and
 `architecture` fields are descriptive metadata and do not restrict filenames.
 
-To publish declared artifacts as direct downloads:
+## Publish
 
 ```sh
-./yesb/release_direct.py --env PATH
+yesb --env FILE publish TARGET...     # direct apt rpm docker aur homebrew
+yesb --env FILE publish --all         # every configured target
 ```
 
-The files are uploaded under the configured `release_prefix` without regard to
-their operating system or file type. Existing versioned objects are skipped.
+Targets publish in that order, so direct downloads exist before the AUR and
+Homebrew recipes that reference them. `publish` without targets or `--all` is
+an error. `--env FILE` loads `KEY=VALUE` lines; variables already set win.
+`yesb -C DIR` runs against another project directory.
+
+`direct` uploads every declared artifact under `release_prefix`, regardless of
+operating system or file type, with a `.sha256` beside it. Existing versioned
+objects are skipped.
 
 ### Docker image
 
@@ -119,12 +144,7 @@ The image is published as `yourorg/myapp:<version>`. Set
 `publish_latest = true` to also move the `latest` tag to this release. Use
 `target` when the runtime image is a named stage in a shared Dockerfile.
 
-```sh
-./yesb/release_docker.py
-```
-
-Use `--dry-run` to inspect the Buildx command without publishing. Projects
-without `[docker]` skip this step.
+`yesb publish docker --dry-run` prints the Buildx command without publishing.
 
 ### Homebrew tap
 
@@ -155,13 +175,7 @@ architecture = "arm64"
 url = "https://packages.example.com/releases/myapp-{version}-macos-arm64.zip"
 ```
 
-Publish the formula with:
-
-```sh
-./yesb/release_homebrew.py
-```
-
-Optional `[[homebrew.assets]]` entries install additional files from the archive
+Publish the formula with `yesb publish homebrew`. Optional `[[homebrew.assets]]` entries install additional files from the archive
 using standard Homebrew installation methods such as `man1`, `share`, or
 `include`. This updates and pushes the tap repository only; it does not upload
 artifacts.
@@ -170,12 +184,9 @@ Users can install the formula with `brew install yourorg/tap/myapp`.
 To inspect repositories without publishing them:
 
 ```sh
-./yesb/release_apt.py --dry-run
-./yesb/release_rpm.py --dry-run
+yesb publish apt rpm --dry-run
+yesb serve apt                         # or rpm; serves on port 8080 for install tests
 ```
-
-Pass `--project-root PATH` when running a script outside the application root.
-The publishing scripts also accept `--env PATH` for `KEY=VALUE` files.
 
 ### AUR package alternatives
 
@@ -190,14 +201,14 @@ development source. Keep these distinct, following the
 [AUR submission guidelines](https://wiki.archlinux.org/title/AUR_submission_guidelines).
 `provides` satisfies dependencies; it does not redirect explicit install commands.
 
-Set `[aur].source_pkgbuild` to a project-owned stable recipe. It must pin the
+`yesb publish aur` publishes every configured variant and skips recipes that
+have not changed. Set `[aur].source_pkgbuild` to a project-owned stable recipe. It must pin the
 release tag (for example `#tag=v${pkgver}`), omit a moving `pkgver()` function,
 and use the canonical `[aur].package_name` (default: project ID). Yesb updates
 the static `pkgver` for each release without rewriting the recipe's build steps.
-Publish it with `--type source`; `--type all` (the default) publishes all
-configured source variants and the binary package. Existing `--type both`
-continues to mean `git` plus `bin`. Source-only publishing needs no R2 credentials
-or built binary archives. Projects without `source_pkgbuild` skip that variant.
+`[aur].git_pkgbuild` adds the development recipe and `[aur].binary = true` the
+generated binary recipe. Without `binary = true`, AUR publishing needs no R2
+credentials or built binary archives.
 
 Generated binary recipes declare `provides=("myapp=${pkgver}")` and
 `conflicts=('myapp')`, using `[project].id` as the base name. Set
@@ -233,8 +244,8 @@ is not used. No helper images are published automatically.
 Build the runtime images locally from the Yesb directory:
 
 ```sh
-docker buildx build --load -f apt-helper.Dockerfile -t yesb-apt-helper:local .
-docker buildx build --load -f rpm-helper.Dockerfile -t yesb-rpm-helper:local .
+docker buildx build --load -f docker/apt-helper.Dockerfile -t yesb-apt-helper:local .
+docker buildx build --load -f docker/rpm-helper.Dockerfile -t yesb-rpm-helper:local .
 ```
 
 The Dockerfiles pin their official Debian/Fedora bases. They include only runtime
@@ -242,7 +253,7 @@ code and tools; tests and project files are excluded. Maintainers publish AMD64
 and ARM64 variants under one multi-platform image, then consumers record the
 manifest digest. Updating a digest is an explicit tooling upgrade. Projects may
 optionally use these images for their own packaging commands with an overridden
-entrypoint; `build_all.py` and the project's Dockerfile contract are unchanged.
+entrypoint; `yesb build` and the project's Dockerfile contract are unchanged.
 
 Helpers run on the Docker host's native architecture, not the package target's.
 An AMD64 helper can prepare indexes for ARM64 packages. Each invocation mounts
@@ -276,14 +287,14 @@ contents and repository metadata.
 
 ### AUR metadata helper
 
-`release_aur.py` requires `[aur].srcinfo_helper_image`, a Docker/OCI image
+`yesb publish aur` requires `[aur].srcinfo_helper_image`, a Docker/OCI image
 pinned by a full SHA-256 digest. Yesb then runs only `makepkg --printsrcinfo` in that image; cloning,
 Git commits, AUR pushes, and R2 uploads remain on the host.
 
 The helper runs without network access, with a read-only checkout mount, a
 writable in-container tmpfs, dropped capabilities, and a non-root UID. Do not
 mount SSH keys, agent sockets, cloud credentials, or the Docker socket into
-the helper. `aur-helper.Dockerfile` provides a minimal image recipe; build it
+the helper. `docker/aur-helper.Dockerfile` provides a minimal image recipe; build it
 from a digest-pinned `archlinux:base-devel` image and record the pushed image's
 full digest in each project's `release.toml`.
 
@@ -311,7 +322,7 @@ on the host.
 - Python 3.11 or newer
 - Docker with Buildx configured for every requested platform; install
   QEMU/binfmt explicitly when the builder needs cross-platform emulation
-- `uv` for publisher script dependencies
+- `uv` (for `uvx`) or `pipx`/`pip` to install Yesb
 - APT publishing: Docker and host `gpg` when signing
 - RPM publishing: Docker and host `gpg` when signing; RPM tools run in Fedora
 - AUR publishing: Docker, `git`, `ssh`, an authenticated AUR account, and host
@@ -338,8 +349,9 @@ when that key requires one. Production repository uploads require signing
 unless `--allow-unsigned` is passed explicitly. `R2_REGION` is optional and
 defaults to `auto`.
 
-`cf_purge_cache.py` requires `CF_API_TOKEN` and `CF_ZONE_ID`. Its `--set-ttl`
-mode also requires `CF_BROWSER_TTL` and `CF_EDGE_TTL`.
+`yesb cache purge HOSTNAME` and `yesb cache ttl` require `CF_API_TOKEN` and
+`CF_ZONE_ID`. `yesb cache ttl --set` also requires `CF_BROWSER_TTL` and
+`CF_EDGE_TTL`.
 
 ## Agent skill
 

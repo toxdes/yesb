@@ -1,46 +1,55 @@
 ---
 name: yesb
-description: Configure, build, validate, and publish application releases with the toxdes/yesb toolkit. Use when a project needs a yesb submodule, release.toml, a compatible Dockerfile packaging stage, Debian or RPM repositories, AUR packages, direct release artifacts, Homebrew taps, optional Docker images, checksums, Cloudflare R2 uploads, or Cloudflare cache operations.
+description: Configure, build, validate, and publish application releases with the toxdes/yesb toolkit. Use when a project needs release.toml, a compatible Dockerfile packaging stage, Debian or RPM repositories, AUR packages, direct release artifacts, Homebrew taps, optional Docker images, checksums, Cloudflare R2 uploads, or Cloudflare cache operations.
 ---
 
 # Yesb releases
 
-Use Yesb as a submodule of the application being released. Keep application
-metadata and build decisions in the application repository; do not customize
-the Yesb scripts unless the user is changing the toolkit itself.
+Yesb is a command-line tool installed from PyPI; it is not part of the
+application's dependencies. Keep application metadata and build decisions in
+the application repository; do not customize Yesb unless the user is changing
+the toolkit itself.
+
+Run the version pinned in `release.toml`:
+
+```sh
+uvx yesb@<version> <command>       # or: pipx install yesb==<version>
+```
+
+Never add Yesb to the project's own dependencies (`uv add`, requirements files,
+`pyproject.toml`).
 
 ## Prepare a project
 
 1. Inspect the project language, build commands, binary output, version source,
    assets, supported architectures, package dependencies, and existing
    Dockerfile before editing.
-2. Check whether the Yesb submodule already exists. If absent and the user has
-   asked for setup, add `https://github.com/toxdes/yesb.git` at `yesb/`. Do not
-   replace another path or convert an existing checkout without permission.
-3. Create or update the project-root `release.toml`. Read
-   [release-toml.md](references/release-toml.md) for the supported schema.
-4. Create or adapt the Dockerfile so its final stage contains only the files
+2. Create or update the project-root `release.toml`. Its first line pins Yesb:
+   `yesb = "<version>"`. Read [release-toml.md](references/release-toml.md) for
+   the supported schema; unknown keys are errors.
+3. Create or adapt the Dockerfile so its final stage contains only the files
    copied from the packaging stage's `/output` directory. Preserve the
    application's normal development or runtime targets where practical.
-5. Make the build architecture-aware with Docker's `TARGETARCH`. Accept
+4. Make the build architecture-aware with Docker's `TARGETARCH`. Accept
    `VERSION` and `GIT_SHA`; use them in the application build when supported.
    Ensure the active Buildx builder already supports every requested platform;
    configure QEMU/binfmt explicitly when cross-platform emulation is needed.
-6. Run a local build from the project root:
+5. Validate, then build from the project root:
 
    ```sh
-   ./yesb/build_all.py
+   yesb check
+   yesb build
    ```
 
    Add `--include-appimage` only when the container supplies the AppImage
-   runtime and tools. Use `--project-root PATH` when invoked elsewhere.
-7. Verify every configured architecture has the expected `.deb`, `.rpm`, and
+   runtime and tools. Use `yesb -C DIR` when invoked elsewhere.
+6. Verify every configured architecture has the expected `.deb`, `.rpm`, and
    `.tar.gz`, plus matching `.sha256` entries and `SHA256SUMS`. Verify declared
    generic release artifacts as well; they may be Linux, Windows, macOS, or any
    other file type.
-   RPM files must use `package-version-release.arch.rpm`; APT architectures
-   and Docker platforms must be declared in matching order. Supported targets
-   are currently `linux/amd64` and `linux/arm64`.
+   RPM files use `package-version-release.arch.rpm`. Package architectures
+   follow `[build].platforms`; supported platforms are `linux/amd64` and
+   `linux/arm64`.
 
 Never invent package dependencies. Derive them from the built executable and
 the project's documented runtime requirements. Keep secrets out of
@@ -51,16 +60,23 @@ the project's documented runtime requirements. Keep secrets out of
 Use a multi-stage build. Build the application in an architecture-appropriate
 stage, then use a Linux packaging stage that:
 
-- copies `release.toml`, the version file, binary, and configured assets under
-  `/build`;
-- copies or mounts `yesb/package.py`;
-- provides Python 3.11+, `dpkg-deb`, `rpmbuild`, and `tar`;
-  - maps `ARG TARGETARCH`, `ARG VERSION`, `ARG GIT_SHA`, and
-    `ARG INCLUDE_APPIMAGE` into the same-named environment variables before
-    running `package.py`;
+- copies the binary and configured assets under `/build`;
+- declares `ARG TARGETARCH`;
+- provides `python3`, `dpkg-deb`, `rpmbuild`, and `tar`;
+- runs the packager that `yesb build` passes as the `yesb` build context:
+
+  ```dockerfile
+  COPY --from=yesb / /yesb/
+  RUN python3 /yesb/package.py
+  ```
+
 - ends with a scratch stage that copies the contents of `/output` to `/`.
 
-For AppImage output, set `INCLUDE_APPIMAGE=1` (the default is disabled) and
+`yesb build` resolves release.toml on the host and hands `package.py` a
+generated `package-spec.json`; the packaging stage needs no copy of
+`release.toml` or the version file.
+
+For AppImage output, run `yesb build --include-appimage` and
 provide `ldd`, `glib-compile-schemas`, `mksquashfs`, and
 `/usr/local/share/appimage-runtime`. A requested AppImage fails the build when
 the runtime is missing.
@@ -70,15 +86,14 @@ the runtime is missing.
 Build package repositories without publishing:
 
 ```sh
-./yesb/release_apt.py --dry-run
-./yesb/release_rpm.py --dry-run
+yesb publish apt rpm --dry-run
 ```
 
-Use `--serve` instead when the user wants to install-test a temporary local
+Use `yesb serve apt` or `yesb serve rpm` when the user wants to install-test a temporary local
 repository. APT and RPM validation need Docker plus host GPG when signing.
 Configure `[deb].helper_image` and `[rpm].helper_image` with published SHA-256-pinned
 Debian/Fedora helpers. AUR publishing needs Git/SSH and its pinned
-`[aur].srcinfo_helper_image`. The publisher scripts use uv for Python dependencies.
+`[aur].srcinfo_helper_image`.
 
 Buildx builds use the project's container image, independent of the host Linux
 distribution. Check host executables for publishing rather than assuming
@@ -90,9 +105,9 @@ Use `yay -S myapp` for source builds of the tagged stable release, `myapp-bin`
 for prebuilts, and `myapp-git` for development source. Configure a project-owned
 `[aur].source_pkgbuild` with a fixed release tag and no `pkgver()` function.
 The stable recipe uses the canonical name and has no self-provides/conflicts.
-Keep `-bin` for prebuilt open-source packages. `--type source` publishes only
-the stable recipe; `--type all` (default) includes all three configured variants.
-Legacy `--type both` continues to publish only `git` and `bin`.
+Keep `-bin` for prebuilt open-source packages. `yesb publish aur` publishes
+every configured variant: `source_pkgbuild`, `git_pkgbuild`, and the binary
+recipe when `[aur].binary = true`. Unchanged recipes are not pushed.
 
 Generated AUR binary recipes provide the canonical package at `${pkgver}` and
 conflict with its base name. Project-owned `-git` recipes must declare the same
@@ -121,17 +136,16 @@ signatures and public keys may refresh; versioned release artifacts may not.
 
 Treat publishing and cache purges as external state changes. Confirm that the
 user intends the exact operation, verify artifacts and destination settings,
-then run only the requested publisher:
+then publish only the requested targets:
 
 ```sh
-./yesb/release_apt.py --env PATH
-./yesb/release_rpm.py --env PATH
-./yesb/release_aur.py --env PATH --type source|git|bin|both|all
-./yesb/release_direct.py --env PATH
-./yesb/release_homebrew.py --env PATH
-./yesb/release_docker.py --env PATH
-./yesb/cf_purge_cache.py HOSTNAME --env PATH
+yesb --env PATH publish TARGET...     # direct apt rpm docker aur homebrew
+yesb --env PATH publish --all         # every configured target
+yesb --env PATH cache purge HOSTNAME
 ```
+
+Targets run in dependency order: direct downloads precede the AUR and Homebrew
+recipes that reference them. `publish` without targets or `--all` is an error.
 
 Docker image publishing is optional and independent of package, archive, R2,
 Homebrew, and AUR publishing. The project owns the runtime Dockerfile and
@@ -156,9 +170,9 @@ directory. Git/SSH and release uploads remain on the host. Do not mount SSH
 keys, agent sockets, cloud credentials, or the Docker socket into the helper.
 
 The helper can be published once to a trusted OCI registry and reused by
-multiple projects. Build it from `aur-helper.Dockerfile` with an explicitly
+multiple projects. Build it from `docker/aur-helper.Dockerfile` with an explicitly
 digest-pinned `archlinux:base-devel` base, push it, and record the resulting
-image digest in each project's `release.toml`. Run `release_aur.py` as the
+image digest in each project's `release.toml`. Run `yesb publish aur` as the
 normal release user so the helper receives that user's UID/GID.
 
 Cache operations require `CF_API_TOKEN` and `CF_ZONE_ID`. Setting TTLs also
@@ -179,3 +193,29 @@ returned package content and signatures, checks repository metadata and output
 manifests, and rejects unsafe paths before signing or uploading. Unsupported RPM
 header layouts fail closed. Never relax these checks to accommodate a helper.
 See the README's APT/RPM helper section for protocol limits and image maintenance.
+
+## Migrate from the Yesb submodule
+
+1. Build once with the old submodule and record the file list and package
+   contents (`dpkg-deb -c`, `rpm -qlp`, `tar -tzf`).
+2. Remove the submodule: `git rm yesb`, then delete its `.gitmodules` entry.
+3. Add `yesb = "<version>"` as the first line of `release.toml`. Run
+   `yesb check` and fix every reported key: `[deb].architectures` and
+   `[hosting.signing]` no longer exist; add `[aur].binary = true` when the
+   project publishes a `-bin` package.
+4. In the packaging stage, replace copies of `yesb/package.py`,
+   `release.toml`, and the version file with
+   `COPY --from=yesb / /yesb/` and `RUN python3 /yesb/package.py`. Keep
+   `ARG TARGETARCH`.
+5. Replace script calls in docs, Makefiles, and CI:
+
+   | Before | After |
+   |---|---|
+   | `./yesb/build_all.py` | `yesb build` |
+   | `./yesb/release_<target>.py` | `yesb publish <target>` |
+   | `--project-root DIR` | `yesb -C DIR ...` |
+   | `release_apt.py --serve` | `yesb serve apt` |
+   | `release_aur.py --type ...` | `yesb publish aur` |
+   | `cf_purge_cache.py HOST` | `yesb cache purge HOST` |
+
+6. Run `yesb build` and compare the file list and package contents with step 1.
