@@ -225,6 +225,25 @@ reason = "y"
             self.problems('\n[downloads]\nfrom = "github"\n'), ["downloads.from: github requires a [github] section"]
         )
 
+    def test_github_history_needs_the_packages_on_github_and_a_public_url(self):
+        toml = (
+            PACKAGES
+            + f'helper_image = "x/rpm@sha256:{"a" * 64}"\n'
+            + '\n[github]\nrepository = "o/r"\ntag = "v{version}"\nartifacts = ["rpm.amd64"]\n'
+            + '\n[hosting.rpm]\nhistory = "github"\n'
+        )
+        self.assertEqual(
+            self.problems(toml),
+            [
+                "hosting.rpm.history: github.artifacts must include rpm.arm64",
+                "hosting.rpm.history: github requires hosting.public_base_url to check the redirect",
+            ],
+        )
+        self.assertEqual(
+            self.problems(PACKAGES + f'helper_image = "x/rpm@sha256:{"a" * 64}"\n\n[hosting.rpm]\nhistory = "all"\n'),
+            ["hosting.rpm.history: must be one of: direct, github"],
+        )
+
     def test_builds_only_packages_something_uses(self):
         config = Project(self, PACKAGES + '\n[direct]\nartifacts = ["tar.arm64"]\n').config()
         self.assertEqual(

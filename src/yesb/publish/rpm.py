@@ -3,6 +3,7 @@
 import hashlib
 import os
 import subprocess
+from pathlib import PurePosixPath
 
 from yesb.helpers.container import prepare_repository
 from yesb.helpers.rpm_integrity import RpmEnvelope
@@ -10,13 +11,15 @@ from yesb.paths import confined_path
 from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
+    archived,
+    check_redirect,
     marker_upload,
     plan_release,
     release_marker_key,
     serve,
     signing_key,
 )
-from yesb.repo.rpm import RPMMD, metadata_records, rpm_package_name
+from yesb.repo.rpm import RPMMD, metadata_records, primary_packages, relocate, rpm_package_name
 from yesb.signing import export_public_key, signer_from_env
 from yesb.storage import IMMUTABLE
 
@@ -59,6 +62,37 @@ def load_existing_metadata(bucket, prefix, destination, existing_package_keys):
     return destination
 
 
+ARCHIVE = "gh"
+
+
+def history_locations(context, existing_metadata, existing):
+    """Locations of this project's earlier packages that stay installable; see apt.history_stanzas.
+
+    Archiving a stored package moves its location in existing_metadata, so
+    createrepo reuses its record without the payload.
+    """
+    config = context.config
+    prefix, mode = config.hosting.rpm.prefix, config.hosting.rpm.history
+    if existing_metadata is None:
+        return []
+    kept = []
+    for package in primary_packages(existing_metadata):
+        if package["name"] != config.rpm.package_name or package["version"] == config.project.version:
+            continue
+        href = package["href"]
+        if href.startswith(f"{ARCHIVE}/"):
+            if mode == "github":
+                kept.append(href)
+        elif mode == "direct":
+            if f"{prefix}/{href}" in existing:
+                kept.append(href)
+        elif archived(context, package["version"], href, package["sha256"]):
+            moved = f"{ARCHIVE}/{config.github.tag_for(package['version'])}/{PurePosixPath(href).name}"
+            relocate(existing_metadata, href, moved)
+            kept.append(moved)
+    return sorted(kept)
+
+
 def sign_repomd(repomd, key_id, passphrase=None):
     command = ["gpg", "--batch", "--yes", "--local-user", key_id]
     options = {}
@@ -69,7 +103,7 @@ def sign_repomd(repomd, key_id, passphrase=None):
     subprocess.run([*command, "--detach-sign", "--armor", "-o", str(output), str(repomd)], check=True, **options)
 
 
-def stage(config, repo, existing_package_keys, existing_metadata):
+def stage(config, repo, existing_package_keys, existing_metadata, history=()):
     """Build the repository in the helper image; return its manifest of keys."""
     if config.rpm is None:
         raise RuntimeError("rpm: add an [rpm] section")
@@ -85,6 +119,7 @@ def stage(config, repo, existing_package_keys, existing_metadata):
             prefix=config.hosting.rpm.prefix,
             package_name=config.rpm.package_name,
             existing_package_keys=existing_package_keys,
+            history=list(history),
         ),
         existing_metadata=existing_metadata,
         signer=signer_from_env(),
@@ -112,6 +147,9 @@ def plan(context):
                 RpmEnvelope(path).verify_output(path, signer)
             except RuntimeError:
                 result.blockers.append(f"{path.name}: not signed by GPG_KEY_ID; run yesb build with it set")
+    history_mode = config.hosting.rpm.history
+    if history_mode == "github":
+        check_redirect(context, result, f"{prefix}/{ARCHIVE}", next(iter(packages.values())).name)
     name = f"{package_name} {version}"
     if result.blockers or not plan_release(context, result, existing, packages, marker, name):
         return result
@@ -120,8 +158,9 @@ def plan(context):
     existing_metadata = load_existing_metadata(
         context.bucket, prefix, context.workdir / "existing", existing_package_keys
     )
+    history = history_locations(context, existing_metadata, existing) if history_mode else []
     repo = context.workdir / "repo"
-    manifest = stage(config, repo, existing_package_keys, existing_metadata)
+    manifest = stage(config, repo, existing_package_keys, existing_metadata, history)
     if gpg_key:
         repomd = confined_path(repo, f"{prefix}/repodata/repomd.xml")
         sign_repomd(repomd, gpg_key, os.environ.get("GPG_PASSPHRASE"))
@@ -137,8 +176,9 @@ def plan(context):
         headers=upload_headers,
         immutable=lambda key: key.suffix == ".rpm",
     )
-    old = (key for key in existing_package_keys if rpm_package_name(key) == package_name)
-    result.actions += [Delete(key) for key in old if key not in packages]
+    if history_mode != "direct":
+        old = (key for key in existing_package_keys if rpm_package_name(key) == package_name)
+        result.actions += [Delete(key) for key in old if key not in packages]
     result.actions.append(marker_upload(context, marker, name))
     return result
 

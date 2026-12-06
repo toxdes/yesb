@@ -22,7 +22,7 @@ from yesb.helpers.protocol import decode_data, encode_data, read_message, write_
 from yesb.helpers.rpm_integrity import RpmEnvelope, RpmSigningPolicy
 from yesb.paths import confined_path, safe_object_path
 from yesb.repo.apt import merge_packages, parse_packages
-from yesb.repo.rpm import RPMMD, metadata_records, retained_rpm_paths, validate_package_locations
+from yesb.repo.rpm import RPMMD, history_paths, metadata_records, retained_rpm_paths, validate_package_locations
 
 HELPER_TIMEOUT = 600
 
@@ -268,6 +268,13 @@ def validate_options(operation, options):
             raise RuntimeError(f"Repository option {key} must be a safe path component")
         if key in options:
             safe_object_path(options[key])
+    history = options.get("history", {} if operation == "apt" else [])
+    if operation == "apt" and not (
+        isinstance(history, dict) and all(isinstance(text, str) for text in history.values())
+    ):
+        raise RuntimeError("APT history must map architectures to index text")
+    if operation == "rpm" and not (isinstance(history, list) and all(isinstance(href, str) for href in history)):
+        raise RuntimeError("RPM history must be a list of locations")
     if operation == "apt":
         if not options.get("archs") or any(arch not in {"amd64", "arm64"} for arch in options["archs"]):
             raise RuntimeError("Unsupported APT architectures")
@@ -292,10 +299,12 @@ def validate_apt_metadata(prefix, expected, options):
         with gzip.open(index.with_name("Packages.gz"), "rt") as stream:
             if stream.read() != content:
                 raise RuntimeError("APT compressed index differs from Packages")
+        history = options.get("history", {}).get(arch, "")
+        archived = set(parse_packages(history).values())
         current = {}
         for stanza in parse_packages(content).values():
             fields = email.parser.Parser().parsestr(stanza)
-            if fields["Package"] == options["package_name"]:
+            if fields["Package"] == options["package_name"] and stanza not in archived:
                 name = fields.get("Filename", "")
                 path = confined_path(prefix, name)
                 if path not in expected or fields.get("Architecture") != arch or name in current:
@@ -306,7 +315,7 @@ def validate_apt_metadata(prefix, expected, options):
         if set(current) != {path.relative_to(prefix).as_posix() for path in expected if path.name.endswith(f"_{arch}.deb")}:
             raise RuntimeError("APT package index is missing selected packages")
         old = options.get("existing_packages", {}).get(arch, "")
-        merged = merge_packages(old, "\n\n".join(current.values()), options["package_name"])
+        merged = merge_packages(old, "\n\n".join(current.values()), options["package_name"], history)
         if parse_packages(merged) != parse_packages(content):
             raise RuntimeError("APT helper changed unrelated package records")
         indexes.update({index, index.with_name("Packages.gz")})
@@ -357,7 +366,7 @@ def validate_output(operation, outputs, names, options):
                 raise RuntimeError("Unexpected RPM metadata filename")
             allowed.add(path)
         retained = retained_rpm_paths(options["prefix"], options.get("existing_package_keys", ()), options["package_name"])
-        validate_package_locations(prefix, [*retained, *names])
+        validate_package_locations(prefix, [*retained, *history_paths(options.get("history", ())), *names])
     parents = {parent for path in allowed for parent in path.parents if parent.is_relative_to(outputs)}
     for path in outputs.rglob("*"):
         if path not in (parents if path.is_dir() else allowed):

@@ -57,6 +57,36 @@ def retained_rpm_paths(prefix, keys, package_name):
     return retained
 
 
+def primary_packages(rpm_dir):
+    """Name, version, location, and SHA-256 of each package in a repository's primary metadata."""
+    href, _entry = metadata_records(rpm_dir / "repodata/repomd.xml")["primary"]
+    with gzip.open(rpm_dir / href, "rb") as body:
+        root = ET.parse(body).getroot()
+    packages = []
+    for entry in root.findall(f"{{{COMMON}}}package"):
+        checksum = entry.find(f"{{{COMMON}}}checksum")
+        packages.append({
+            "name": entry.findtext(f"{{{COMMON}}}name"),
+            "version": entry.find(f"{{{COMMON}}}version").get("ver"),
+            "href": entry.find(f"{{{COMMON}}}location").get("href"),
+            "sha256": checksum.text if checksum is not None and checksum.get("type") == "sha256" else None,
+        })
+    return packages
+
+
+def relocate(rpm_dir, href, moved):
+    """Change one package's location in primary metadata."""
+    primary, _entry = metadata_records(rpm_dir / "repodata/repomd.xml")["primary"]
+    path = rpm_dir / primary
+    with gzip.open(path, "rt", encoding="utf-8") as body:
+        text = body.read()
+    old, new = f'<location href="{href}"/>', f'<location href="{moved}"/>'
+    if text.count(old) != 1:
+        raise RuntimeError(f"RPM metadata has no single location for {href}")
+    with gzip.open(path, "wt", encoding="utf-8") as body:
+        body.write(text.replace(old, new))
+
+
 def validate_package_locations(rpm_dir, expected):
     href, _entry = metadata_records(rpm_dir / "repodata/repomd.xml")["primary"]
     with gzip.open(rpm_dir / href, "rb") as body:
@@ -66,7 +96,20 @@ def validate_package_locations(rpm_dir, expected):
         raise RuntimeError("Generated RPM metadata does not match the required package set")
 
 
-def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, existing_package_keys=()):
+def history_paths(paths):
+    """Validate history locations: files in the repository root or below gh/<tag>/."""
+    for href in paths:
+        path = PurePosixPath(href)
+        if (
+            path.is_absolute() or ".." in path.parts or "\\" in href or "\n" in href
+            or not path.name.endswith(".rpm")
+            or not (len(path.parts) == 1 or (len(path.parts) == 3 and path.parts[0] == "gh"))
+        ):
+            raise RuntimeError(f"Unsafe RPM history location: {href}")
+    return list(paths)
+
+
+def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, existing_package_keys=(), history=()):
     rpm_dir = root_dir / prefix
     rpm_dir.mkdir(parents=True, exist_ok=True)
 
@@ -84,7 +127,7 @@ def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, 
         shutil.copy2(rpm, destination)
         current_rpms.append(destination)
 
-    expected = retained_rpm_paths(prefix, existing_package_keys, package_name)
+    expected = retained_rpm_paths(prefix, existing_package_keys, package_name) + history_paths(history)
     expected.extend(rpm.name for rpm in rpms)
     command = ["createrepo_c", "--general-compress-type", "gz", "--error-exit-val"]
     with tempfile.TemporaryDirectory(prefix="yesb-rpm-index-") as directory:

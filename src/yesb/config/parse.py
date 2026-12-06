@@ -12,6 +12,7 @@ from yesb.config.model import (
     BUILT_FORMATS,
     DEB_RELATIONS,
     DEB_SCRIPTS,
+    HISTORY,
     LINT_TOOLS,
     RPM_RELATIONS,
     RPM_SCRIPTS,
@@ -426,11 +427,12 @@ class _Parser:
         url = GITHUB_URL.fullmatch(project.repository) if isinstance(project.repository, str) else None
         repository = table.str("repository", url.group(1) if url else _REQUIRED, pattern=GITHUB_REPOSITORY)
         tag = table.str("tag", _REQUIRED)
+        template = tag
         if isinstance(tag, str):
             tag = _render(table, "tag", tag, project.version)
         if isinstance(tag, str) and (not GIT_TAG.fullmatch(tag) or ".." in tag or tag.endswith(".lock")):
             tag = table.fail("tag", f"not a valid tag: {tag!r}")
-        return GitHub(repository=repository, tag=tag, artifacts=self.artifact_ids(table))
+        return GitHub(repository=repository, tag_template=template, tag=tag, artifacts=self.artifact_ids(table))
 
     def downloads(self, table, direct, github, hosting):
         host = table.str("from", _REQUIRED)
@@ -474,8 +476,9 @@ class _Parser:
                 component=apt.str("component", "main", pattern=SAFE_IDENTIFIER),
                 origin=_single_line(apt, "origin", project.id),
                 label=_single_line(apt, "label", project.name),
+                history=_history(apt),
             ),
-            rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm")),
+            rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm"), history=_history(rpm)),
             aur=AurHosting(
                 host=aur.str("host", "aur.archlinux.org", pattern=re.compile(r"[A-Za-z0-9.-]+")),
                 ssh_user=aur.str("ssh_user", "aur", pattern=re.compile(r"[A-Za-z0-9_-]+")),
@@ -607,6 +610,13 @@ def _check_references(problems, artifacts, destinations, downloads, aur, homebre
                 problems.append(f"{key}: [downloads] from = {downloads.host} does not publish {', '.join(missing)}")
 
 
+def _history(table):
+    value = table.str("history")
+    if isinstance(value, str) and value not in HISTORY:
+        return table.fail("history", f"must be one of: {', '.join(HISTORY)}")
+    return value
+
+
 def _single_line(table, name, default):
     value = table.str(name, default)
     if isinstance(value, str) and any(ord(char) < 32 or ord(char) == 127 for char in value):
@@ -670,11 +680,23 @@ def parse_config(data, root, path="release.toml"):
     top.close()
     _check_references(problems, artifacts, {"direct": direct, "github": github}, downloads, aur, homebrew)
     for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm")):
-        if getattr(hosting, repository) is not None:
+        section = getattr(hosting, repository)
+        if section is not None:
             if format_section is None:
                 problems.append(f"hosting.{repository}: requires [{format}]")
             elif format_section.helper_image is None:
                 problems.append(f"{format}.helper_image: required by [hosting.{repository}]")
+            if section.history == "github":
+                key = f"hosting.{repository}.history"
+                if github is None:
+                    problems.append(f"{key}: github requires a [github] section")
+                elif isinstance(github.artifacts, tuple):
+                    needed = [f"{format}.{arch.deb}" for arch in build.archs]
+                    missing = [artifact_id for artifact_id in needed if artifact_id not in github.artifacts]
+                    if missing:
+                        problems.append(f"{key}: github.artifacts must include {', '.join(missing)}")
+                if hosting.public_base_url is None:
+                    problems.append(f"{key}: github requires hosting.public_base_url to check the redirect")
 
     if deb or rpm:
         for name in ("description", "maintainer", "license"):

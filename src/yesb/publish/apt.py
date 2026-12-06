@@ -3,18 +3,22 @@
 import gzip
 import os
 import subprocess
+from pathlib import PurePosixPath
 
 from yesb.helpers.container import prepare_repository
 from yesb.paths import confined_path
 from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
+    archived,
+    check_redirect,
     marker_upload,
     plan_release,
     release_marker_key,
     serve,
     signing_key,
 )
+from yesb.repo.apt import parse_packages, stanza_fields
 from yesb.signing import export_public_key, signer_from_env
 from yesb.storage import IMMUTABLE
 
@@ -83,7 +87,37 @@ class Layout:
         self.pool = f"{self.prefix}/pool/{self.component}/{self.package_name[0]}/{self.package_name}"
 
 
-def repository_options(config, existing_packages):
+ARCHIVE = "pool/gh"
+
+
+def history_stanzas(context, layout, index, existing):
+    """This project's earlier entries that stay installable, as index text.
+
+    direct keeps entries whose package is still stored. github keeps archived
+    entries and archives each stored one whose GitHub release holds the same
+    file; the rest are dropped.
+    """
+    mode = context.config.hosting.apt.history
+    kept = []
+    for (package, _, version), stanza in parse_packages(index).items():
+        if package != layout.package_name or version == layout.version:
+            continue
+        filename = stanza_fields(stanza)["Filename"]
+        if filename.startswith(f"{ARCHIVE}/"):
+            if mode == "github":
+                kept.append(stanza)
+        elif mode == "direct":
+            if f"{layout.prefix}/{filename}" in existing:
+                kept.append(stanza)
+        else:
+            name = PurePosixPath(filename).name
+            if archived(context, version, name, stanza_fields(stanza)["SHA256"]):
+                tag = context.config.github.tag_for(version)
+                kept.append(stanza.replace(f"Filename: {filename}", f"Filename: {ARCHIVE}/{tag}/{name}"))
+    return "\n\n".join(kept)
+
+
+def repository_options(config, existing_packages, history=None):
     """What the helper needs to write the repository; Release fields come from here."""
     layout = Layout(config)
     return dict(
@@ -95,15 +129,17 @@ def repository_options(config, existing_packages):
         origin=config.hosting.apt.origin,
         label=config.hosting.apt.label,
         existing_packages=existing_packages,
+        history=history or {},
     )
 
 
-def stage(config, repo, existing_packages):
+def stage(config, repo, existing_packages, history=None):
     """Build the repository in the helper image; return its manifest of keys."""
     check_tools("docker")
     repo.mkdir()
     print(f"Building apt repository in {repo} ...")
-    return prepare_repository("apt", config.deb.helper_image, repo, find_debs(config), repository_options(config, existing_packages))
+    options = repository_options(config, existing_packages, history)
+    return prepare_repository("apt", config.deb.helper_image, repo, find_debs(config), options)
 
 
 def lock_key(config):
@@ -119,6 +155,9 @@ def plan(context):
     marker = release_marker_key(layout.prefix, layout.package_name, layout.version)
     existing = set(context.bucket.list(layout.prefix))
     gpg_key = signing_key(context, result)
+    history_mode = config.hosting.apt.history
+    if history_mode == "github":
+        check_redirect(context, result, f"{layout.prefix}/{ARCHIVE}", debs[0].name)
     name = f"{layout.package_name} {layout.version}"
     if result.blockers or not plan_release(context, result, existing, packages, marker, name):
         return result
@@ -128,8 +167,11 @@ def plan(context):
     existing_packages = load_existing_packages(
         context.bucket, layout.prefix, layout.suite, layout.component, layout.archs, indexes
     )
+    history = {}
+    if history_mode:
+        history = {arch: history_stanzas(context, layout, index, existing) for arch, index in existing_packages.items()}
     repo = context.workdir / "repo"
-    manifest = stage(config, repo, existing_packages)
+    manifest = stage(config, repo, existing_packages, history)
     if gpg_key:
         release = confined_path(repo, f"{layout.prefix}/dists/{layout.suite}/Release")
         sign_release(release, gpg_key, os.environ.get("GPG_PASSPHRASE"))
@@ -149,8 +191,9 @@ def plan(context):
         headers=upload_headers,
         immutable=lambda key: "pool" in key.parts,
     )
-    old = sorted(key for key in existing if key.startswith(f"{layout.pool}/") and key.endswith(".deb"))
-    result.actions += [Delete(key) for key in old if key not in packages]
+    if history_mode != "direct":
+        old = sorted(key for key in existing if key.startswith(f"{layout.pool}/") and key.endswith(".deb"))
+        result.actions += [Delete(key) for key in old if key not in packages]
     result.actions.append(marker_upload(context, marker, name))
     return result
 

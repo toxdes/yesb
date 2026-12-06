@@ -1,13 +1,16 @@
 import hashlib
+import http.server
 import subprocess
+import threading
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from support import MemoryBucket, MemoryReleases, Project
 
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
-from yesb.publish import direct, github
+from yesb.publish import apt, direct, github, repository
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
 from yesb.publish.repository import release_marker_key, release_state
@@ -312,6 +315,124 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("Version: 3.0.0", merged)
         self.assertNotIn("Version: 2.9.0", merged)
         self.assertIn("Package: other", merged)
+
+
+    def test_apt_merge_adds_history_entries_of_the_project(self):
+        current = "Package: vylk\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/v/vylk_3.0.0_amd64.deb\n"
+        history = "Package: vylk\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/gh/v2.9.0/vylk_2.9.0_amd64.deb\n"
+
+        merged = merge_packages("", current, "vylk", history)
+
+        self.assertIn("Version: 3.0.0", merged)
+        self.assertIn("Filename: pool/gh/v2.9.0/vylk_2.9.0_amd64.deb", merged)
+
+
+HISTORY = f"""description = "An example"
+maintainer = "Example <example@example.com>"
+license = "MIT"
+
+[deb]
+helper_image = "example/apt@sha256:{"a" * 64}"
+
+[github]
+repository = "o/example"
+tag = "v{{version}}"
+artifacts = ["deb.amd64"]
+
+[hosting]
+public_base_url = "https://packages.example.com"
+
+[hosting.apt]
+history = "MODE"
+"""
+
+
+def stanza(version, filename, content=b""):
+    return (
+        f"Package: example\nVersion: {version}\nArchitecture: amd64\nFilename: {filename}\n"
+        f"SHA256: {hashlib.sha256(content).hexdigest()}"
+    )
+
+
+class HistoryTests(unittest.TestCase):
+    def history(self, mode, releases, existing):
+        project = Project(self, HISTORY.replace("MODE", mode), version="1.3.0")
+        config = project.config()
+        context = Context(config, project.root, releases=releases)
+        index = "\n\n".join(
+            [
+                stanza("1.0.0", "pool/gh/v1.0.0/example_1.0.0_amd64.deb"),
+                stanza("1.1.0", "pool/main/e/example/example_1.1.0_amd64.deb", b"1.1"),
+                stanza("1.2.0", "pool/main/e/example/example_1.2.0_amd64.deb", b"1.2"),
+                stanza("1.3.0", "pool/main/e/example/example_1.3.0_amd64.deb", b"1.3"),
+            ]
+        )
+        return apt.history_stanzas(context, apt.Layout(config), index, existing)
+
+    def test_github_keeps_archived_versions_and_archives_those_github_holds(self):
+        releases = MemoryReleases(
+            {
+                "v1.1.0": {"example_1.1.0_amd64.deb": b"1.1"},
+                "v1.2.0": {"example_1.2.0_amd64.deb": b"rebuilt"},
+            }
+        )
+
+        history = self.history("github", releases, set())
+
+        self.assertEqual(
+            history,
+            "\n\n".join(
+                [
+                    stanza("1.0.0", "pool/gh/v1.0.0/example_1.0.0_amd64.deb"),
+                    stanza("1.1.0", "pool/gh/v1.1.0/example_1.1.0_amd64.deb", b"1.1"),
+                ]
+            ),
+        )
+
+    def test_direct_keeps_versions_still_in_storage(self):
+        existing = {"apt/pool/main/e/example/example_1.2.0_amd64.deb"}
+
+        history = self.history("direct", MemoryReleases(), existing)
+
+        self.assertEqual(history, stanza("1.2.0", "pool/main/e/example/example_1.2.0_amd64.deb", b"1.2"))
+
+    def test_github_history_needs_a_redirect_to_the_release(self):
+        project = Project(self, HISTORY.replace("MODE", "github"))
+        context = Context(project.config(), project.root)
+        plan = Plan("apt")
+        expected = "https://github.com/o/example/releases/download/v1.2.3/example_1.2.3_amd64.deb"
+        with patch.object(repository, "location", return_value=expected):
+            repository.check_redirect(context, plan, "apt/pool/gh", "example_1.2.3_amd64.deb")
+        self.assertEqual(plan.blockers, [])
+
+        with patch.object(repository, "location", return_value=None):
+            repository.check_redirect(context, plan, "apt/pool/gh", "example_1.2.3_amd64.deb")
+        self.assertEqual(
+            plan.blockers,
+            [
+                "history = github needs a redirect from https://packages.example.com/apt/pool/gh/* to "
+                "https://github.com/o/example/releases/download/* "
+                "(checked https://packages.example.com/apt/pool/gh/v1.2.3/example_1.2.3_amd64.deb)"
+            ],
+        )
+
+    def test_location_reports_a_redirect_without_following_it(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(302 if self.path == "/moved" else 404)
+                self.send_header("Location", "https://example.com/target")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        self.assertEqual(repository.location(f"{base}/moved"), "https://example.com/target")
+        self.assertIsNone(repository.location(f"{base}/missing"))
 
 
 if __name__ == "__main__":

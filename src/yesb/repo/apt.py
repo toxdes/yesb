@@ -9,36 +9,35 @@ from datetime import datetime, timezone
 from yesb.checksum import compute_hashes
 
 
+def stanza_fields(stanza):
+    fields = {}
+    for line in stanza.splitlines():
+        if ": " in line:
+            key, value = line.split(": ", 1)
+            fields[key] = value
+    return fields
+
+
 def parse_packages(content):
-    """Return package stanzas keyed by package and architecture."""
+    """Return package stanzas keyed by package, architecture, and version."""
     stanzas = {}
     for raw in content.split("\n\n"):
         stanza = raw.strip()
         if not stanza:
             continue
-        fields = {}
-        for line in stanza.splitlines():
-            if ": " in line:
-                key, value = line.split(": ", 1)
-                fields[key] = value
-        identity = (
-            fields.get("Package"),
-            fields.get("Architecture"),
-        )
-        if all(identity) and fields.get("Version"):
+        fields = stanza_fields(stanza)
+        identity = (fields.get("Package"), fields.get("Architecture"), fields.get("Version"))
+        if all(identity):
             stanzas[identity] = stanza
     return stanzas
 
 
-def merge_packages(existing, current, package_name=None):
-    """Merge indexes while keeping only the current version of this project."""
+def merge_packages(existing, current, package_name=None, history=""):
+    """Merge indexes: this project's entries become current plus history; others are kept."""
     merged = parse_packages(existing)
     if package_name:
-        merged = {
-            identity: stanza
-            for identity, stanza in merged.items()
-            if identity[0] != package_name
-        }
+        merged = {identity: stanza for identity, stanza in merged.items() if identity[0] != package_name}
+    merged.update(parse_packages(history))
     merged.update(parse_packages(current))
     return "\n\n".join(merged[key] for key in sorted(merged)) + ("\n" if merged else "")
 
@@ -67,6 +66,7 @@ def build_repo(
     origin,
     label,
     existing_packages=None,
+    history=None,
 ):
     prefix_dir = root_dir / prefix
     pool_dir = prefix_dir / "pool" / component / package_name[0] / package_name
@@ -100,8 +100,9 @@ def build_repo(
             entries.append("\n".join(f"{k}: {v}" for k, v in control.items()))
 
         content = "\n\n".join(entries) + "\n"
-        if existing_packages and arch in existing_packages:
-            content = merge_packages(existing_packages[arch], content, package_name)
+        content = merge_packages(
+            (existing_packages or {}).get(arch, ""), content, package_name, (history or {}).get(arch, "")
+        )
         (bins_dir / "Packages").write_text(content)
         with gzip.open(bins_dir / "Packages.gz", "wt") as fp:
             fp.write(content)

@@ -30,6 +30,11 @@ def _check(args):
     check_tools(*sorted(tools))
     print(f"{config.project.id} {config.project.version}: ok")
     print(f"targets: {' '.join(configured) or '(none)'}")
+    if config.github:
+        for name in ("apt", "rpm"):
+            section = getattr(config.hosting, name)
+            if section is not None and section.history is None:
+                print(f'hint: [hosting.{name}] history = "github" keeps earlier versions installable')
 
 
 def _build(args):

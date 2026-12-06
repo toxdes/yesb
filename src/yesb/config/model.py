@@ -151,8 +151,15 @@ class GitHub:
     """[github]: one GitHub release per version, tagged tag, holding artifacts."""
 
     repository: str
+    tag_template: str
     tag: str
     artifacts: tuple[str, ...]
+
+    def tag_for(self, version):
+        return self.tag_template.replace("{version}", version)
+
+    def download_url(self, version, file):
+        return f"https://github.com/{self.repository}/releases/download/{self.tag_for(version)}/{file}"
 
 
 @dataclass(frozen=True)
@@ -167,22 +174,32 @@ class Downloads:
         return f"{self.base_url}/{artifact.file}"
 
 
+HISTORY = ("direct", "github")
+
+
 @dataclass(frozen=True)
 class AptHosting:
-    """[hosting.apt]: publish an APT repository below prefix."""
+    """[hosting.apt]: publish an APT repository below prefix.
+
+    history keeps earlier versions installable: "direct" keeps their packages
+    in storage, "github" points at the GitHub release. None lists only the
+    current version.
+    """
 
     prefix: str
     suite: str
     component: str
     origin: str
     label: str
+    history: str | None
 
 
 @dataclass(frozen=True)
 class RpmHosting:
-    """[hosting.rpm]: publish an RPM repository below prefix."""
+    """[hosting.rpm]: publish an RPM repository below prefix; history as for AptHosting."""
 
     prefix: str
+    history: str | None
 
 
 @dataclass(frozen=True)
