@@ -147,6 +147,15 @@ class Direct:
 
 
 @dataclass(frozen=True)
+class GitHub:
+    """[github]: one GitHub release per version, tagged tag, holding artifacts."""
+
+    repository: str
+    tag: str
+    artifacts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Downloads:
     """Where recipes download release files from."""
 
@@ -284,6 +293,7 @@ class Config:
     rpm: Rpm | None
     artifacts: Mapping[str, Artifact]
     direct: Direct | None
+    github: GitHub | None
     downloads: Downloads | None
     hosting: Hosting
     aur: Aur | None
@@ -293,6 +303,7 @@ class Config:
     def referenced(self):
         """IDs some destination or recipe uses."""
         ids = set(self.direct.artifacts if self.direct else ())
+        ids.update(self.github.artifacts if self.github else ())
         if self.aur and self.aur.binary:
             ids.update(AUR_ARCHIVES)
         if self.homebrew:

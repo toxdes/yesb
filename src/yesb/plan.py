@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from yesb.github import GitHub
 from yesb.process import run
 from yesb.storage import Bucket
 
@@ -63,6 +64,30 @@ class Command:
     change: Change
 
 
+@dataclass(frozen=True)
+class CreateRelease:
+    """Create the release tagged tag. commit is set when the tag is missing and must be created there."""
+
+    tag: str
+    commit: str | None
+    change: Change = Change.ADD
+
+    @property
+    def label(self):
+        return f"release {self.tag}" + (f" (new tag at {self.commit[:12]})" if self.commit else "")
+
+
+@dataclass(frozen=True)
+class UploadAsset:
+    tag: str
+    path: Path
+    change: Change
+
+    @property
+    def label(self):
+        return f"{self.tag}/{self.path.name}"
+
+
 @dataclass
 class Plan:
     target: str
@@ -75,17 +100,22 @@ class Plan:
 
 
 class Context:
-    """What a planner may use: config, a scratch directory, and the bucket."""
+    """What a planner may use: config, a scratch directory, the bucket, and the release host."""
 
-    def __init__(self, config, workdir, *, allow_unsigned=False, bucket=None):
+    def __init__(self, config, workdir, *, allow_unsigned=False, bucket=None, releases=None):
         self.config = config
         self.workdir = Path(workdir)
         self.allow_unsigned = allow_unsigned
         self._bucket = bucket
+        self._releases = releases
 
     @functools.cached_property
     def bucket(self):
         return self._bucket or Bucket.from_env()
+
+    @functools.cached_property
+    def releases(self):
+        return self._releases or GitHub.from_env(self.config.github.repository)
 
 
 def tree_uploads(root, manifest, existing, *, order, headers, immutable):
@@ -143,6 +173,10 @@ def apply(plan, context):
                 _push(action)
             case Command():
                 run(list(action.argv))
+            case CreateRelease():
+                context.releases.create_release(action.tag, action.commit)
+            case UploadAsset():
+                context.releases.upload_asset(action.tag, action.path)
             case _:
                 raise TypeError(f"unknown plan action: {action!r}")
     if deletes:

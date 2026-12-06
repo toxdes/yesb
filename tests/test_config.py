@@ -187,6 +187,44 @@ reason = "y"
         problems = self.problems(aur + both + downloads + '\n[direct]\nartifacts = ["tar.amd64"]\n')
         self.assertEqual(problems, ["aur.binary: [downloads] from = direct does not publish tar.arm64"])
 
+    def test_github_release_defaults_repository_from_project(self):
+        toml = (
+            'repository = "https://github.com/Owner/my.app.git"\n'
+            '\n[github]\ntag = "v{version}"\nartifacts = ["tar.amd64"]\n'
+        )
+        github = Project(self, toml).config().github
+        self.assertEqual((github.repository, github.tag, github.artifacts), ("Owner/my.app", "v1.2.3", ("tar.amd64",)))
+
+    def test_github_release_needs_repository_tag_and_known_ids(self):
+        problems = self.problems('repository = "https://git.example.com/x"\n\n[github]\nartifacts = ["windows"]\n')
+        self.assertEqual(
+            problems,
+            [
+                "github.repository: required",
+                "github.tag: required",
+                "github.artifacts: unknown ID 'windows'; known: appimage.amd64, tar.amd64",
+            ],
+        )
+        self.assertEqual(
+            self.problems('\n[github]\nrepository = "o/r"\ntag = "v{version}..x"\nartifacts = ["tar.amd64"]\n'),
+            ["github.tag: not a valid tag: 'v1.2.3..x'"],
+        )
+
+    def test_recipes_download_from_the_github_release(self):
+        toml = (
+            '\n[github]\nrepository = "o/r"\ntag = "release-{version}"\nartifacts = ["tar.amd64"]\n'
+            '\n[downloads]\nfrom = "github"\n'
+        )
+        config = Project(self, toml).config()
+        self.assertEqual(
+            config.downloads.url(config.artifacts["tar.amd64"]),
+            "https://github.com/o/r/releases/download/release-1.2.3/example_1.2.3_amd64.tar.gz",
+        )
+        self.assertEqual(config.downloads.published, frozenset({"tar.amd64"}))
+        self.assertEqual(
+            self.problems('\n[downloads]\nfrom = "github"\n'), ["downloads.from: github requires a [github] section"]
+        )
+
     def test_builds_only_packages_something_uses(self):
         config = Project(self, PACKAGES + '\n[direct]\nartifacts = ["tar.arm64"]\n').config()
         self.assertEqual(

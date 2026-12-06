@@ -1,5 +1,6 @@
-"""Temporary projects and an in-memory bucket for tests."""
+"""Temporary projects, an in-memory bucket, and in-memory GitHub releases for tests."""
 
+import hashlib
 import tempfile
 from pathlib import Path
 
@@ -56,3 +57,39 @@ class MemoryBucket:
 
     def lock(self, key):
         return lambda: None
+
+
+class MemoryReleases:
+    """GitHub releases kept in dicts: tag -> {asset name: bytes}, and tag -> commit."""
+
+    def __init__(self, releases=None, *, tags=None, commits=()):
+        self.releases = {tag: dict(assets) for tag, assets in (releases or {}).items()}
+        self.tags = dict(tags or {}) | {tag: None for tag in self.releases if tag not in (tags or {})}
+        self.commits = set(commits)
+
+    def has_commit(self, sha):
+        return sha in self.commits
+
+    def has_tag(self, tag):
+        return tag in self.tags
+
+    def assets(self, tag, names):
+        if tag not in self.releases:
+            return None
+        published = self.releases[tag].items()
+        return {name: hashlib.sha256(content).hexdigest() for name, content in published if name in names}
+
+    def create_release(self, tag, commit):
+        if tag in self.releases:
+            raise RuntimeError(f"release {tag} exists")
+        if tag not in self.tags:
+            if commit not in self.commits:
+                raise RuntimeError(f"unknown commit {commit}")
+            self.tags[tag] = commit
+        self.releases[tag] = {}
+
+    def upload_asset(self, tag, path):
+        assets = self.releases[tag]
+        if Path(path).name in assets:
+            raise RuntimeError(f"{tag}/{Path(path).name} exists")
+        assets[Path(path).name] = Path(path).read_bytes()

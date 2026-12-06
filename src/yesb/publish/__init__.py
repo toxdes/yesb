@@ -8,7 +8,7 @@ from types import ModuleType
 
 from yesb.config import Config
 from yesb.plan import Context, apply, render
-from yesb.publish import apt, aur, direct, docker, homebrew, rpm
+from yesb.publish import apt, aur, direct, docker, github, homebrew, rpm
 
 
 @dataclass(frozen=True)
@@ -18,9 +18,10 @@ class Target:
     module: ModuleType
 
 
-# Direct downloads precede AUR and Homebrew, whose recipes point at them.
+# Download hosts precede AUR and Homebrew, whose recipes point at them.
 TARGETS = (
     Target("direct", lambda config: config.direct is not None, direct),
+    Target("github", lambda config: config.github is not None, github),
     Target("apt", lambda config: config.hosting.apt is not None, apt),
     Target("rpm", lambda config: config.hosting.rpm is not None, rpm),
     Target("docker", lambda config: config.docker is not None, docker),

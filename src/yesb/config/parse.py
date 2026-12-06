@@ -27,6 +27,7 @@ from yesb.config.model import (
     Direct,
     Docker,
     Downloads,
+    GitHub,
     Homebrew,
     HomebrewArchive,
     HomebrewAsset,
@@ -44,6 +45,9 @@ SAFE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9+_.-]*")
 SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._~]*")
 PINNED_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*@sha256:[0-9a-f]{64}")
 DOCKER_IMAGE = re.compile(r"[a-z0-9](?:[a-z0-9._/-]*[a-z0-9])?")
+GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+GITHUB_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?")
+GIT_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 HOMEBREW_INSTALL_METHODS = frozenset(
     {"bin", "sbin", "lib", "libexec", "include", "share", "etc", "var", "doc", "man"}
     | {f"man{number}" for number in range(1, 10)}
@@ -407,26 +411,46 @@ class _Parser:
             entry.close()
         return artifacts
 
-    def direct(self, table):
+    def artifact_ids(self, table):
         ids = table.str_list("artifacts", _REQUIRED)
         if isinstance(ids, tuple) and not ids:
             ids = table.fail("artifacts", "must not be empty")
         if isinstance(ids, tuple) and len(set(ids)) != len(ids):
             ids = table.fail("artifacts", "must not repeat an ID")
-        return Direct(artifacts=ids)
+        return ids
 
-    def downloads(self, table, direct, hosting):
+    def direct(self, table):
+        return Direct(artifacts=self.artifact_ids(table))
+
+    def github(self, table, project):
+        url = GITHUB_URL.fullmatch(project.repository) if isinstance(project.repository, str) else None
+        repository = table.str("repository", url.group(1) if url else _REQUIRED, pattern=GITHUB_REPOSITORY)
+        tag = table.str("tag", _REQUIRED)
+        if isinstance(tag, str):
+            tag = _render(table, "tag", tag, project.version)
+        if isinstance(tag, str) and (not GIT_TAG.fullmatch(tag) or ".." in tag or tag.endswith(".lock")):
+            tag = table.fail("tag", f"not a valid tag: {tag!r}")
+        return GitHub(repository=repository, tag=tag, artifacts=self.artifact_ids(table))
+
+    def downloads(self, table, direct, github, hosting):
         host = table.str("from", _REQUIRED)
-        if isinstance(host, str) and host != "direct":
-            return table.fail("from", "must be direct")
+        if isinstance(host, str) and host not in ("direct", "github"):
+            return table.fail("from", "must be direct or github")
         if host is _INVALID:
             return host
-        if direct is None:
-            return table.fail("from", "direct requires a [direct] section")
-        if hosting.public_base_url is None:
+        destination = {"direct": direct, "github": github}[host]
+        if destination is None:
+            return table.fail("from", f"{host} requires a [{host}] section")
+        if host == "github":
+            if not isinstance(destination.repository, str) or not isinstance(destination.tag, str):
+                return _INVALID
+            base_url = f"https://github.com/{destination.repository}/releases/download/{destination.tag}"
+        elif hosting.public_base_url is None:
             return table.fail("from", "direct requires hosting.public_base_url")
-        base_url = f"{hosting.public_base_url.rstrip('/')}/{hosting.release_prefix}"
-        return Downloads(host=host, base_url=base_url, published=frozenset(direct.artifacts or ()))
+        else:
+            base_url = f"{hosting.public_base_url.rstrip('/')}/{hosting.release_prefix}"
+        published = destination.artifacts if isinstance(destination.artifacts, tuple) else ()
+        return Downloads(host=host, base_url=base_url, published=frozenset(published))
 
     def hosting(self, table, project):
         table = table or _Table({}, "hosting", self.problems)
@@ -561,13 +585,14 @@ def _render(table, name, template, version):
     return rendered
 
 
-def _check_references(problems, artifacts, direct, downloads, aur, homebrew):
+def _check_references(problems, artifacts, destinations, downloads, aur, homebrew):
     """Every referenced ID exists, and every downloaded file is published by [downloads].from."""
-    if direct is not None and isinstance(direct.artifacts, tuple):
-        for artifact_id in direct.artifacts:
-            if artifact_id not in artifacts:
-                known = ", ".join(sorted(artifacts))
-                problems.append(f"direct.artifacts: unknown ID {artifact_id!r}; known: {known}")
+    for name, destination in destinations.items():
+        if destination is not None and isinstance(destination.artifacts, tuple):
+            for artifact_id in destination.artifacts:
+                if artifact_id not in artifacts:
+                    known = ", ".join(sorted(artifacts))
+                    problems.append(f"{name}.artifacts: unknown ID {artifact_id!r}; known: {known}")
     needs = {}
     if aur is not None and aur.binary is True:
         needs["aur.binary"] = AUR_ARCHIVES
@@ -636,13 +661,14 @@ def parse_config(data, root, path="release.toml"):
         problems.append("release.artifacts: replaced by [artifacts.<id>] and [direct].artifacts")
     artifacts = parser.artifacts(top.table("artifacts"), project, build, deb, rpm)
     direct = section("direct", parser.direct)
+    github = section("github", parser.github, project)
     hosting = parser.hosting(top.table("hosting"), project)
-    downloads = section("downloads", parser.downloads, direct, hosting)
+    downloads = section("downloads", parser.downloads, direct, github, hosting)
     aur = section("aur", parser.aur, project)
     homebrew = section("homebrew", parser.homebrew, package, artifacts)
     docker = section("docker", parser.docker)
     top.close()
-    _check_references(problems, artifacts, direct, downloads, aur, homebrew)
+    _check_references(problems, artifacts, {"direct": direct, "github": github}, downloads, aur, homebrew)
     for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm")):
         if getattr(hosting, repository) is not None:
             if format_section is None:
@@ -666,6 +692,7 @@ def parse_config(data, root, path="release.toml"):
         rpm=rpm,
         artifacts=artifacts,
         direct=direct,
+        github=github,
         downloads=downloads,
         hosting=hosting,
         aur=aur,

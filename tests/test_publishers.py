@@ -1,11 +1,13 @@
+import hashlib
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from support import MemoryBucket, Project
+from support import MemoryBucket, MemoryReleases, Project
 
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
-from yesb.publish import direct
+from yesb.publish import direct, github
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
 from yesb.publish.repository import release_marker_key, release_state
@@ -67,6 +69,93 @@ class DirectTests(unittest.TestCase):
         project = Project(self, ZIP)
         with self.assertRaisesRegex(RuntimeError, "missing from .*dist: example-1.2.3.zip; run yesb build"):
             self.plan(project, MemoryBucket())
+
+
+GITHUB = (
+    '\n[artifacts.zip]\nfile = "example-{version}.zip"\n'
+    '\n[github]\nrepository = "owner/example"\ntag = "v{version}"\nartifacts = ["zip"]\n'
+)
+ZIP_SUM = hashlib.sha256(b"archive").hexdigest()
+
+
+def commit_all(root):
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "--quiet"], check=True)
+    subprocess.run([*git, "add", "--all"], check=True)
+    subprocess.run([*git, "commit", "--quiet", "-m", "release"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class GitHubTests(unittest.TestCase):
+    def context(self, project, releases):
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+        return Context(project.config(), workdir.name, releases=releases)
+
+    def test_creates_the_tag_at_head_and_converges(self):
+        project = Project(self, GITHUB, files={"dist/example-1.2.3.zip": "archive"})
+        head = commit_all(project.root)
+        releases = MemoryReleases(commits={head})
+
+        first = github.plan(self.context(project, releases))
+        self.assertEqual(
+            render(first),
+            f"github\n  + release v1.2.3 (new tag at {head[:12]})\n  + v1.2.3/example-1.2.3.zip\n  + v1.2.3/SHA256SUMS",
+        )
+        apply(first, self.context(project, releases))
+
+        self.assertEqual(releases.tags["v1.2.3"], head)
+        self.assertEqual(
+            releases.releases["v1.2.3"],
+            {"example-1.2.3.zip": b"archive", "SHA256SUMS": f"{ZIP_SUM}  example-1.2.3.zip\n".encode()},
+        )
+        second = github.plan(self.context(project, releases))
+        self.assertFalse(second.changed)
+        self.assertEqual(second.blockers, [])
+
+    def test_unpushed_head_blocks_a_new_tag(self):
+        project = Project(self, GITHUB, files={"dist/example-1.2.3.zip": "archive"})
+        head = commit_all(project.root)
+
+        plan = github.plan(self.context(project, MemoryReleases()))
+
+        self.assertEqual(plan.blockers, [f"v1.2.3: HEAD {head[:12]} is not pushed to owner/example"])
+
+    def test_an_existing_tag_gets_a_release_without_checking_head(self):
+        project = Project(self, GITHUB, files={"dist/example-1.2.3.zip": "archive"})
+        releases = MemoryReleases(tags={"v1.2.3": "abc"})
+
+        plan = github.plan(self.context(project, releases))
+        apply(plan, self.context(project, releases))
+
+        self.assertEqual(plan.actions[0].label, "release v1.2.3")
+        self.assertEqual(releases.tags["v1.2.3"], "abc")
+        self.assertEqual(sorted(releases.releases["v1.2.3"]), ["SHA256SUMS", "example-1.2.3.zip"])
+
+    def test_completes_a_partial_release(self):
+        project = Project(self, GITHUB, files={"dist/example-1.2.3.zip": "archive"})
+        releases = MemoryReleases({"v1.2.3": {"example-1.2.3.zip": b"archive"}})
+
+        plan = github.plan(self.context(project, releases))
+
+        self.assertEqual(
+            [(action.change, action.label) for action in plan.actions],
+            [(Change.KEEP, "v1.2.3/example-1.2.3.zip"), (Change.ADD, "v1.2.3/SHA256SUMS")],
+        )
+
+    def test_a_different_published_file_blocks(self):
+        project = Project(self, GITHUB, files={"dist/example-1.2.3.zip": "rebuilt"})
+        releases = MemoryReleases({"v1.2.3": {"example-1.2.3.zip": b"archive"}})
+
+        plan = github.plan(self.context(project, releases))
+
+        self.assertEqual(
+            plan.blockers,
+            [f"v1.2.3/example-1.2.3.zip: published file differs from {project.root / 'dist/example-1.2.3.zip'}"],
+        )
+        with self.assertRaisesRegex(RuntimeError, "plan is blocked"):
+            apply(plan, self.context(project, releases))
+        self.assertEqual(releases.releases["v1.2.3"], {"example-1.2.3.zip": b"archive"})
 
 
 class PlanTests(unittest.TestCase):
