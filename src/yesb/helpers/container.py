@@ -2,6 +2,7 @@
 
 import contextlib
 import csv
+import functools
 import email.parser
 import gzip
 import io
@@ -16,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+from yesb import __version__
 from yesb.checksum import digest
 from yesb.config.parse import PINNED_IMAGE, SAFE_IDENTIFIER
 from yesb.helpers.protocol import decode_data, encode_data, read_message, write_message
@@ -40,6 +42,18 @@ def host_identity():
     uid = os.getuid() if hasattr(os, "getuid") else 1000
     gid = os.getgid() if hasattr(os, "getgid") else 1000
     return uid, gid
+
+
+@functools.cache
+def require_helper_version(image):
+    """Fail unless image carries this yesb version; helper and host run the same yesb code."""
+    result = run_isolated(image, ["python3", "-c", "import yesb; print(yesb.__version__)"], {})
+    version = result.stdout.strip() if result.returncode == 0 else "no yesb"
+    if version != __version__:
+        raise RuntimeError(
+            f"helper image {image} has {version}, this is yesb {__version__}; "
+            "rebuild it from this version's docker/*-helper.Dockerfile and update its digest"
+        )
 
 
 def run_isolated(image, command, inputs, scratch="64m"):
@@ -216,6 +230,7 @@ def _run_helper(operation, image, packages, options, *, existing_metadata=None, 
     """Run one helper invocation; yield its output directory and the package names."""
     if not PINNED_IMAGE.fullmatch(image) and not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise RuntimeError("Repository helper image must be pinned by sha256")
+    require_helper_version(image)
     with tempfile.TemporaryDirectory(prefix=f"yesb-{operation}-helper-") as directory:
         root = Path(directory)
         inputs, outputs = root / "input", root / "output"

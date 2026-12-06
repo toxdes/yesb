@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from yesb import __version__
 from yesb.config.model import LintOverride
 from yesb.helpers import container
 from yesb.lint import LINTIAN, NAMCAP, RPMLINT, Finding, unaccepted
@@ -66,6 +67,24 @@ class OverrideTests(unittest.TestCase):
 
         self.assertEqual(remaining, [findings[1]])
         self.assertEqual(unused, [stale])
+
+
+class HelperVersionTests(unittest.TestCase):
+    def check(self, stdout, returncode=0):
+        container.require_helper_version.cache_clear()
+        self.addCleanup(container.require_helper_version.cache_clear)
+        completed = subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
+        with patch.object(container.subprocess, "run", return_value=completed):
+            container.require_helper_version(IMAGE)
+
+    def test_accepts_a_helper_from_this_version(self):
+        self.check(f"{__version__}\n")
+
+    def test_rejects_a_helper_from_another_version_or_without_yesb(self):
+        with self.assertRaisesRegex(RuntimeError, f"has 0.0.1, this is yesb {__version__}; rebuild it"):
+            self.check("0.0.1\n")
+        with self.assertRaisesRegex(RuntimeError, f"has no yesb, this is yesb {__version__}"):
+            self.check("", returncode=1)
 
 
 if __name__ == "__main__":
