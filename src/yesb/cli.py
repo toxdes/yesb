@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from yesb import __version__, cloudflare
+from yesb import __version__, ci, cloudflare
 from yesb.build import build
 from yesb.config import ConfigError, load_config
 from yesb.env import load_env_file
@@ -83,6 +83,17 @@ def _publish(args):
     execute(config, _selected(args, config), publish=True, allow_unsigned=args.allow_unsigned, verbose=args.verbose)
 
 
+def _ci_init(args):
+    path, names, known_hosts = ci.init(_config(args), force=args.force)
+    print(f"wrote {path}")
+    if names:
+        print("set these repository secrets (Settings > Secrets and variables > Actions):")
+        print("".join(f"  {name}\n" for name in names), end="")
+    if known_hosts:
+        print("pinned these SSH host keys; check them against the host's published fingerprints:")
+        print("".join(f"  {line}\n" for line in known_hosts), end="")
+
+
 def _serve(args):
     module = {"apt": apt, "rpm": rpm}[args.repository]
     with tempfile.TemporaryDirectory(prefix=f"yesb-serve-{args.repository}-") as workdir:
@@ -125,6 +136,12 @@ def parser():
         command.add_argument("--allow-unsigned", action="store_true", help="allow repositories without signatures")
         command.add_argument("-v", "--verbose", action="store_true", help="also list unchanged objects")
         command.set_defaults(handler=handler, parser=command)
+
+    ci_command = commands.add_parser("ci", help="generate CI configuration")
+    ci_actions = ci_command.add_subparsers(dest="action", required=True, metavar="ACTION")
+    command = ci_actions.add_parser("init", help=f"write {ci.WORKFLOW}, a GitHub Actions release workflow")
+    command.add_argument("--force", action="store_true", help="replace an existing workflow")
+    command.set_defaults(handler=_ci_init)
 
     command = commands.add_parser("serve", help="serve a repository locally for install tests")
     command.add_argument("repository", choices=("apt", "rpm"))

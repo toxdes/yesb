@@ -1,0 +1,144 @@
+"""Generate a GitHub Actions workflow that runs build, lint, and publish like a local release."""
+
+import re
+import shlex
+import subprocess
+
+from yesb import __version__
+from yesb.config.model import Arch
+
+WORKFLOW = ".github/workflows/release.yml"
+UV_VERSION = "0.13.13"
+ACTIONS = {
+    "checkout": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1",
+    "qemu": "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0",
+    "buildx": "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1",
+    "uv": "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2",
+}
+STORAGE = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL", "AWS_BUCKET")
+
+
+def ssh_hosts(config):
+    """Hosts that publishing pushes to over SSH."""
+    hosts = []
+    if config.aur:
+        hosts.append(config.hosting.aur.host)
+    if config.homebrew:
+        match = re.fullmatch(r"(?:ssh://)?[^@/]+@([^:/]+)[:/].*", config.homebrew.remote)
+        if match:
+            hosts.append(match.group(1))
+    return hosts
+
+
+def secrets(config):
+    """Repository secrets the workflow reads, in the order a project sets them."""
+    names = []
+    if config.direct or config.hosting.apt or config.hosting.rpm:
+        names += STORAGE
+    if config.rpm or config.hosting.apt or config.hosting.rpm:
+        names += ["GPG_PRIVATE_KEY", "GPG_KEY_ID", "GPG_PASSPHRASE"]
+    if ssh_hosts(config):
+        names.append("SSH_PRIVATE_KEY")
+    if config.docker:
+        names += ["DOCKER_USERNAME", "DOCKER_PASSWORD"]
+    return names
+
+
+def keyscan(host):
+    """The host's public keys, recorded once so CI never trusts a key on first use."""
+    result = subprocess.run(["ssh-keyscan", "-t", "ed25519,rsa", host], capture_output=True, text=True, check=False)
+    lines = sorted(line for line in result.stdout.splitlines() if line and not line.startswith("#"))
+    if not lines:
+        raise RuntimeError(f"ssh-keyscan returned no keys for {host}")
+    return lines
+
+
+def _env(names, extra=""):
+    """An env block mapping each name to its secret, or nothing."""
+    lines = extra + "".join(f"          {name}: ${{{{ secrets.{name} }}}}\n" for name in names)
+    return f"        env:\n{lines}" if lines else ""
+
+
+def workflow(config, known_hosts):
+    """The workflow text. known_hosts holds the pinned SSH host keys for ssh_hosts(config)."""
+    yesb = f"uvx yesb@{__version__}"
+    platforms = set(config.build.archs) | set(config.docker.archs if config.docker else ())
+    names = secrets(config)
+    trigger = "  workflow_dispatch:\n"
+    if config.github:
+        trigger += f'  push:\n    tags: ["{config.github.tag_template.replace("{version}", "*")}"]\n'
+    steps = [f"      - uses: {ACTIONS['checkout']}\n"]
+    if platforms - {Arch.AMD64}:
+        steps.append(f"      - uses: {ACTIONS['qemu']}\n")
+    steps.append(f"      - uses: {ACTIONS['buildx']}\n")
+    steps.append(f'      - uses: {ACTIONS["uv"]}\n        with:\n          version: "{UV_VERSION}"\n')
+    if "GPG_PRIVATE_KEY" in names:
+        steps.append(
+            "      - name: Import the signing key\n"
+            + _env(["GPG_PRIVATE_KEY"])
+            + "        run: printf '%s\\n' \"$GPG_PRIVATE_KEY\" | gpg --batch --import\n"
+        )
+    if known_hosts:
+        hosts = "".join(f"          {line}\n" for line in known_hosts)
+        steps.append(
+            "      - name: Load the SSH key\n" + _env(["SSH_PRIVATE_KEY"]) + "        run: |\n"
+            "          mkdir -p ~/.ssh && chmod 700 ~/.ssh\n"
+            "          cat > ~/.ssh/known_hosts <<'EOF'\n"
+            f"{hosts}"
+            "          EOF\n"
+            '          eval "$(ssh-agent -s)"\n'
+            "          printf '%s\\n' \"$SSH_PRIVATE_KEY\" | ssh-add -\n"
+            '          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"\n'
+        )
+    if config.aur or config.homebrew:
+        identity = re.fullmatch(
+            r"(.+?) *<([^<>]+)>", (config.aur and config.hosting.aur.maintainer) or config.project.maintainer or ""
+        )
+        if identity is None:
+            raise RuntimeError(
+                "project.maintainer: required as 'Name <email>' for the commits CI pushes to AUR or Homebrew"
+            )
+        steps.append(
+            "      - name: Set the commit identity\n"
+            "        run: |\n"
+            f"          git config --global user.name {shlex.quote(identity.group(1))}\n"
+            f"          git config --global user.email {shlex.quote(identity.group(2))}\n"
+        )
+    if config.docker:
+        registry = config.docker.image.split("/")[0] if "." in config.docker.image.split("/")[0] else "docker.io"
+        steps.append(
+            "      - name: Log in to the registry\n"
+            + _env(["DOCKER_USERNAME", "DOCKER_PASSWORD"])
+            + "        run: printf '%s' \"$DOCKER_PASSWORD\" |"
+            + f' docker login {registry} -u "$DOCKER_USERNAME" --password-stdin\n'
+        )
+    signing = [name for name in ("GPG_KEY_ID", "GPG_PASSPHRASE") if name in names]
+    steps.append(f"      - run: {yesb} build\n" + _env(signing))
+    if config.deb or config.rpm or config.aur:
+        steps.append(f"      - run: {yesb} lint\n")
+    publish = [
+        name
+        for name in names
+        if name not in ("GPG_PRIVATE_KEY", "SSH_PRIVATE_KEY", "DOCKER_USERNAME", "DOCKER_PASSWORD")
+    ]
+    github = "          GH_TOKEN: ${{ github.token }}\n" if config.github else ""
+    steps.append(f"      - run: {yesb} publish --all\n" + _env(publish, github))
+    return (
+        "# Generated by `yesb ci init`; Yesb does not read it, so edit freely.\n"
+        "name: Release\n\n"
+        f"on:\n{trigger}\n"
+        f"permissions:\n  contents: {'write' if config.github else 'read'}\n\n"
+        "concurrency:\n  group: release\n  cancel-in-progress: false\n\n"
+        "jobs:\n  release:\n    runs-on: ubuntu-24.04\n    steps:\n" + "".join(steps)
+    )
+
+
+def init(config, *, force=False, scan=keyscan):
+    """Write the workflow and return the secrets the project must set."""
+    path = config.root / WORKFLOW
+    if path.exists() and not force:
+        raise RuntimeError(f"{WORKFLOW} exists; pass --force to replace it")
+    known_hosts = [line for host in ssh_hosts(config) for line in scan(host)]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(workflow(config, known_hosts))
+    return path, secrets(config), known_hosts
