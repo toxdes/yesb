@@ -1,7 +1,6 @@
 """RPM repository layout and indexes. Runs on the host and in the Fedora helper."""
 
 import gzip
-import os
 import shutil
 import subprocess
 import sys
@@ -67,7 +66,7 @@ def validate_package_locations(rpm_dir, expected):
         raise RuntimeError("Generated RPM metadata does not match the required package set")
 
 
-def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, existing_package_keys=(), signer=None):
+def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, existing_package_keys=()):
     rpm_dir = root_dir / prefix
     rpm_dir.mkdir(parents=True, exist_ok=True)
 
@@ -84,12 +83,6 @@ def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, 
         destination = rpm_dir / rpm.name
         shutil.copy2(rpm, destination)
         current_rpms.append(destination)
-
-    gpg_key = os.environ.get("GPG_KEY_ID")
-    if gpg_key:
-        if signer is None:
-            raise RuntimeError("RPM signing requires the container signing adapter")
-        signer(current_rpms, gpg_key)
 
     expected = retained_rpm_paths(prefix, existing_package_keys, package_name)
     expected.extend(rpm.name for rpm in rpms)

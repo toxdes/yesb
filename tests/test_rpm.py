@@ -9,8 +9,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
-from support import MemoryBucket
+from support import MemoryBucket, Project
 
+from yesb.plan import Context
+from yesb.publish import rpm as rpm_publisher
 from yesb.publish.rpm import load_existing_metadata
 from yesb.repo.rpm import COMMON, RPMMD, build_repo, metadata_records, retained_rpm_paths, validate_package_locations
 
@@ -156,6 +158,45 @@ echo fixture > %{{buildroot}}/usr/share/{name}/fixture
         self.assertEqual([path.name for path in (output / "rpm").glob("*.rpm")], [current.name])
         with self.assertRaises(RuntimeError):
             validate_package_locations(output / "rpm", [current.name])
+
+
+RPM_PROJECT = f"""description = "An example"
+maintainer = "Example <example@example.com>"
+license = "MIT"
+
+[rpm]
+helper_image = "example/rpm-helper@sha256:{"a" * 64}"
+
+[hosting.rpm]
+"""
+
+
+@unittest.skipUnless(shutil.which("gpg"), "requires gpg")
+class RpmSigningTests(unittest.TestCase):
+    def test_a_signed_publication_blocks_unsigned_rpms(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        environment = patch.dict(os.environ, {"GNUPGHOME": home.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        subprocess.run(
+            ["gpg", "--batch", "--quiet", "--passphrase", "", "--quick-gen-key", "Test <t@example.com>", "ed25519"],
+            check=True,
+            capture_output=True,
+        )
+        os.environ["GPG_KEY_ID"] = "t@example.com"
+        project = Project(self, RPM_PROJECT)
+        config = project.config()
+        name = config.artifacts["rpm.amd64"].file
+        (project.root / "dist").mkdir()
+        (project.root / "dist" / name).write_bytes(b"unsigned")
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+
+        plan = rpm_publisher.plan(Context(config, workdir.name, bucket=MemoryBucket()))
+
+        self.assertEqual(plan.blockers, [f"{name}: not signed by GPG_KEY_ID; run yesb build with it set"])
+        self.assertEqual(plan.actions, [])
 
 
 if __name__ == "__main__":

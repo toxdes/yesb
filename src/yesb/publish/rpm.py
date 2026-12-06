@@ -5,6 +5,7 @@ import os
 import subprocess
 
 from yesb.helpers.container import prepare_repository
+from yesb.helpers.rpm_integrity import RpmEnvelope
 from yesb.paths import confined_path
 from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
@@ -104,6 +105,13 @@ def plan(context):
     marker = release_marker_key(prefix, package_name, version)
     existing = set(context.bucket.list(prefix))
     gpg_key = signing_key(context, result)
+    if gpg_key:
+        signer = signer_from_env()
+        for path in packages.values():
+            try:
+                RpmEnvelope(path).verify_output(path, signer)
+            except RuntimeError:
+                result.blockers.append(f"{path.name}: not signed by GPG_KEY_ID; run yesb build with it set")
     name = f"{package_name} {version}"
     if result.blockers or not plan_release(context, result, existing, packages, marker, name):
         return result

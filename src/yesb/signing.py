@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 class GpgSigner:
-    def __init__(self, key, passphrase=None):
+    def __init__(self, key, passphrase=None, timestamp=None):
         result = subprocess.run(
             ["gpg", "--batch", "--with-colons", "--fingerprint", "--list-secret-keys", "--", key],
             capture_output=True, text=True, check=True,
@@ -29,6 +29,7 @@ class GpgSigner:
         if not re.fullmatch(r"[A-F0-9]{40,64}", self.fingerprint):
             raise RuntimeError("GPG returned an invalid signing fingerprint")
         self.passphrase = passphrase
+        self.timestamp = timestamp
         self.public_key = subprocess.check_output([
             "gpg", "--batch", "--armor", "--export-options", "export-minimal",
             "--export", "--", self.fingerprint,
@@ -37,6 +38,9 @@ class GpgSigner:
     def sign(self, data):
         """Return a detached binary signature using only the configured key."""
         command = ["gpg", "--batch", "--yes", "--local-user", self.selector, "--output", "-", "--detach-sign"]
+        if self.timestamp is not None:
+            # a fixed signature time makes signing reproducible for deterministic keys (RSA, EdDSA)
+            command += ["--faked-system-time", f"{self.timestamp}!", "--ignore-time-conflict"]
         payload = None
         if self.passphrase is not None:
             if "\n" in self.passphrase or "\r" in self.passphrase:
@@ -61,9 +65,9 @@ class GpgSigner:
         raise RuntimeError("Signature does not match the configured signing key")
 
 
-def signer_from_env():
+def signer_from_env(timestamp=None):
     key = os.environ.get("GPG_KEY_ID")
-    return GpgSigner(key, os.environ.get("GPG_PASSPHRASE") or None) if key else None
+    return GpgSigner(key, os.environ.get("GPG_PASSPHRASE") or None, timestamp) if key else None
 
 
 def export_public_key(key_id, path):

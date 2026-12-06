@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -94,14 +95,17 @@ def main():
             build_repo(Path("/output"), packages, **options)
         elif operation == "rpm":
             from yesb.repo.rpm import build_repo
-            os.environ.pop("GPG_KEY_ID", None)
-            if request.get("key"):
-                os.environ["GPG_KEY_ID"] = request["key"]
             existing = options.pop("existing_metadata", None)
             if existing:
                 options["existing_metadata"] = input_path(existing)
-            signer = RpmSigner(request.get("public_key"), reader, writer)
-            build_repo(Path("/output"), packages, signer=signer.sign_packages, **options)
+            build_repo(Path("/output"), packages, **options)
+        elif operation == "sign":
+            signed = []
+            for package in packages:
+                destination = Path("/output") / package.name
+                shutil.copyfile(package, destination)
+                signed.append(destination)
+            RpmSigner(request["public_key"], reader, writer).sign_packages(signed, request["key"])
         else:
             raise RuntimeError("Unsupported repository helper operation")
     write_message(sys.stdout.buffer, "complete")

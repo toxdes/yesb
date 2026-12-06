@@ -10,7 +10,9 @@ import time
 from pathlib import Path, PurePosixPath
 
 from yesb.config.model import DEB_RELATIONS
+from yesb.helpers.container import sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
+from yesb.signing import signer_from_env
 
 PACKAGER = Path(__file__).with_name("package.py")
 SYSUSERS_DIR = PurePosixPath("/usr/lib/sysusers.d")
@@ -269,6 +271,20 @@ def run_packager(config, staging):
     flatten_output(staging)
 
 
+def sign_built_rpms(config, staging):
+    """Sign built RPMs with GPG_KEY_ID, dated at the release time so rebuilds are identical."""
+    rpms = [staging / artifact.file for artifact in config.built() if artifact.format == "rpm"]
+    if not rpms:
+        return
+    signer = signer_from_env(release_time(config.root))
+    if signer is None:
+        print("GPG_KEY_ID is unset: RPMs are unsigned")
+        return
+    if config.rpm.helper_image is None:
+        raise RuntimeError("rpm.helper_image: required to sign RPMs when GPG_KEY_ID is set")
+    sign_rpms(config.rpm.helper_image, rpms, signer)
+
+
 def build(config):
     """Build used packages and copy declared artifacts into the output directory."""
     built = config.built()
@@ -283,6 +299,7 @@ def build(config):
     try:
         if built:
             run_packager(config, staging)
+            sign_built_rpms(config, staging)
         copy_declared_artifacts(config, staging)
         missing = [name for name in files if not (staging / name).is_file()]
         if missing:

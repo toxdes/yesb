@@ -19,7 +19,7 @@ from pathlib import Path
 from yesb.checksum import digest
 from yesb.config.parse import PINNED_IMAGE, SAFE_IDENTIFIER
 from yesb.helpers.protocol import decode_data, encode_data, read_message, write_message
-from yesb.helpers.rpm_integrity import RpmSigningPolicy
+from yesb.helpers.rpm_integrity import RpmEnvelope, RpmSigningPolicy
 from yesb.paths import confined_path, safe_object_path
 from yesb.repo.apt import merge_packages, parse_packages
 from yesb.repo.rpm import RPMMD, metadata_records, retained_rpm_paths, validate_package_locations
@@ -155,7 +155,7 @@ def exchange(command, request, signer=None, policy=None):
                 if process.wait(timeout=min(30, remaining())) != 0:
                     raise RuntimeError("Repository helper failed")
                 return
-            if kind != "sign" or signer is None or request["operation"] != "rpm":
+            if kind != "sign" or signer is None or request["operation"] != "sign":
                 raise RuntimeError("Unexpected repository helper signing request")
             signatures += 1
             if signatures > 4 * len(request["packages"]):
@@ -183,13 +183,39 @@ def exchange(command, request, signer=None, policy=None):
 
 
 def prepare_repository(operation, image, destination, packages, options, *, existing_metadata=None, signer=None):
+    """Build a repository in the helper; signer, when set, must have signed every RPM."""
     if operation not in {"apt", "rpm"}:
         raise RuntimeError("Unsupported repository operation")
-    if not PINNED_IMAGE.fullmatch(image) and not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-        raise RuntimeError("Repository helper image must be pinned by sha256")
     validate_options(operation, options)
     if destination.exists() and any(destination.iterdir()):
         raise RuntimeError("Repository staging directory must be empty")
+    with _run_helper(operation, image, packages, options, existing_metadata=existing_metadata) as (outputs, names):
+        manifest = validate_output(operation, outputs, names, options)
+        if operation == "rpm":
+            for name in names:
+                path = confined_path(outputs, f"{options['prefix']}/{name}")
+                RpmEnvelope(outputs.parent / "input/packages" / name).verify_output(path, signer)
+        shutil.copytree(outputs, destination, dirs_exist_ok=True)
+        return manifest
+
+
+def sign_rpms(image, packages, signer):
+    """Sign RPMs in place through the helper; the private key stays with signer on the host."""
+    with _run_helper("sign", image, packages, {}, signer=signer) as (outputs, names):
+        regular_tree(outputs)
+        if sorted(path.name for path in outputs.iterdir()) != sorted(names):
+            raise RuntimeError("RPM signing helper returned unexpected files")
+        for package in packages:
+            RpmEnvelope(package).verify_output(outputs / package.name, signer)
+        for package in packages:
+            shutil.copyfile(outputs / package.name, package)
+
+
+@contextlib.contextmanager
+def _run_helper(operation, image, packages, options, *, existing_metadata=None, signer=None):
+    """Run one helper invocation; yield its output directory and the package names."""
+    if not PINNED_IMAGE.fullmatch(image) and not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise RuntimeError("Repository helper image must be pinned by sha256")
     with tempfile.TemporaryDirectory(prefix=f"yesb-{operation}-helper-") as directory:
         root = Path(directory)
         inputs, outputs = root / "input", root / "output"
@@ -203,7 +229,7 @@ def prepare_repository(operation, image, destination, packages, options, *, exis
                 raise RuntimeError("Duplicate helper package filename")
             names.append(package.name)
             shutil.copyfile(package, package_dir / package.name)
-        policy = RpmSigningPolicy(list(package_dir.iterdir())) if operation == "rpm" else None
+        policy = RpmSigningPolicy(list(package_dir.iterdir())) if operation == "sign" else None
         options = dict(options)
         if existing_metadata is not None:
             regular_tree(existing_metadata)
@@ -228,12 +254,7 @@ def prepare_repository(operation, image, destination, packages, options, *, exis
         ]
         try:
             exchange(command, request, signer, policy)
-            manifest = validate_output(operation, outputs, names, options)
-            if policy is not None:
-                for name, envelope in policy.packages.items():
-                    envelope.verify_output(confined_path(outputs, f"{options['prefix']}/{name}"), signer)
-            shutil.copytree(outputs, destination, dirs_exist_ok=True)
-            return manifest
+            yield outputs, names
         finally:
             # stop only this invocation's container, including after Ctrl+C
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
