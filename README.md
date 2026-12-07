@@ -146,7 +146,8 @@ The same applies to `rpm-helper` and `aur-helper`.
 | Variable | Used by |
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm` |
-| `R2_REGION` | storage, default `auto` |
+| `AWS_DEFAULT_REGION` | storage region, default `auto` |
+| `AWS_PROFILE` | instead of the key variables |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (RPMs), `apt`, `rpm` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |
 | `CF_API_TOKEN`, `CF_ZONE_ID` | `cache purge`, `cache ttl` |

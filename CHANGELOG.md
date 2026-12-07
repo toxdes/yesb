@@ -16,6 +16,7 @@
 - Helper images are required, pinned by digest, and built from the same yesb version.
 - `yesb build` signs RPMs. Set `GPG_KEY_ID` for the build.
 - `[deb].architectures` and `[hosting.signing]` are removed.
+- `R2_REGION` is `AWS_DEFAULT_REGION`. Storage also reads `AWS_PROFILE` and `~/.aws`, and `AWS_ENDPOINT_URL` is optional, so AWS S3 works without it.
 
 ### Added
 

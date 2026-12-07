@@ -14,7 +14,7 @@ def _error_code(error):
 
 
 class Bucket:
-    """One bucket reached through boto3, configured from AWS_* variables."""
+    """One bucket reached through boto3."""
 
     def __init__(self, client, name):
         self.client = client
@@ -22,17 +22,15 @@ class Bucket:
 
     @classmethod
     def from_env(cls):
+        """Use boto3's own lookup: AWS_* variables, AWS_PROFILE, or ~/.aws. Region defaults to auto, as R2 needs."""
         import boto3
 
-        env = require_env("AWS_ENDPOINT_URL", "AWS_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
-        client = boto3.client(
-            "s3",
-            endpoint_url=env["AWS_ENDPOINT_URL"],
-            aws_access_key_id=env["AWS_ACCESS_KEY_ID"],
-            aws_secret_access_key=env["AWS_SECRET_ACCESS_KEY"],
-            region_name=os.environ.get("R2_REGION", "auto"),
-        )
-        return cls(client, env["AWS_BUCKET"])
+        bucket = require_env("AWS_BUCKET")["AWS_BUCKET"]
+        session = boto3.session.Session()
+        if session.get_credentials() is None:
+            raise RuntimeError("no storage credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or AWS_PROFILE")
+        region = session.region_name or os.environ.get("AWS_REGION") or "auto"
+        return cls(session.client("s3", region_name=region), bucket)
 
     def upload_file(self, path, key, headers=None):
         self.client.upload_file(str(path), self.name, key, ExtraArgs=dict(headers or {}))

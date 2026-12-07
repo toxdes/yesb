@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["boto3"]
+dependencies = ["boto3>=1.28.57"]
 classifiers = [
     "Environment :: Console",
     "Operating System :: POSIX :: Linux",
