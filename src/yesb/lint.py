@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from yesb.helpers.container import require_helper_version, run_isolated
+from yesb.helpers.container import require_helper_code, run_isolated
 from yesb.publish import aur
 
 # Lintian and rpmlint unpack the package into /tmp.
@@ -72,7 +72,7 @@ def lint(config):
         ids = [artifact.id for artifact in built if artifact.format == format]
         if ids:
             image = require_image(section.helper_image, f"{format}.helper_image")
-            require_helper_version(image)
+            require_helper_code(image)
             tools.add(linter.tool)
             for path in config.output_paths(ids):
                 findings += linter.run(image, path, path.name)

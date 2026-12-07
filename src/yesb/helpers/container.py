@@ -20,6 +20,7 @@ from pathlib import Path
 from yesb import __version__
 from yesb.checksum import digest
 from yesb.config.parse import PINNED_IMAGE, SAFE_IDENTIFIER
+from yesb.helpers.images import code_hash
 from yesb.helpers.protocol import decode_data, encode_data, read_message, write_message
 from yesb.helpers.rpm_integrity import RpmEnvelope, RpmSigningPolicy
 from yesb.paths import confined_path, safe_object_path
@@ -45,14 +46,13 @@ def host_identity():
 
 
 @functools.cache
-def require_helper_version(image):
-    """Fail unless image carries this yesb version; helper and host run the same yesb code."""
-    result = run_isolated(image, ["python3", "-c", "import yesb; print(yesb.__version__)"], {})
-    version = result.stdout.strip() if result.returncode == 0 else "no yesb"
-    if version != __version__:
+def require_helper_code(image):
+    """Fail unless image runs the same helper code as this yesb."""
+    result = run_isolated(image, ["python3", "-c", "from yesb.helpers.images import code_hash; print(code_hash())"], {})
+    if result.returncode != 0 or result.stdout.strip() != code_hash():
         raise RuntimeError(
-            f"helper image {image} has {version}, this is yesb {__version__}; "
-            "rebuild it from this version's docker/*-helper.Dockerfile and update its digest"
+            f"helper image {image} runs other helper code than yesb {__version__}; "
+            "build it from this version's docker/*-helper.Dockerfile and update its digest"
         )
 
 
@@ -230,7 +230,7 @@ def _run_helper(operation, image, packages, options, *, existing_metadata=None, 
     """Run one helper invocation; yield its output directory and the package names."""
     if not PINNED_IMAGE.fullmatch(image) and not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise RuntimeError("Repository helper image must be pinned by sha256")
-    require_helper_version(image)
+    require_helper_code(image)
     with tempfile.TemporaryDirectory(prefix=f"yesb-{operation}-helper-") as directory:
         root = Path(directory)
         inputs, outputs = root / "input", root / "output"

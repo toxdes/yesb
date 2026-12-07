@@ -207,7 +207,7 @@ that matches nothing also fails.
 
 ```toml
 [deb]
-helper_image = "docker.io/yourorg/yesb-apt-helper@sha256:<digest>"
+helper_image = "docker.io/yourorg/yesb-apt-helper@sha256:<digest>"  # default: yesb's image
 package_name = "myapp"          # default: project.id
 section = "utils"               # default
 priority = "optional"           # default
@@ -218,7 +218,7 @@ recommends = ["less"]           # also suggests, conflicts, breaks, provides, re
 postinst = "packaging/postinst"
 
 [rpm]
-helper_image = "docker.io/yourorg/yesb-rpm-helper@sha256:<digest>"
+helper_image = "docker.io/yourorg/yesb-rpm-helper@sha256:<digest>"  # default: yesb's image
 package_name = "myapp"          # default: project.id
 release = "1"                   # default
 requires = ["example-libs >= 1.2"]
@@ -234,12 +234,8 @@ post = "packaging/post"
 - An RPM script runs with its shebang interpreter, which takes no arguments.
   Without a shebang, it runs with `/bin/sh`.
 
-`helper_image` is required for:
-
-- `[deb]`: `[hosting.apt]` and `yesb lint`
-- `[rpm]`: `[hosting.rpm]`, `yesb lint`, and `yesb build` with `GPG_KEY_ID`
-
-Images must be pinned by digest. See the README for how to build them.
+Each yesb version names its own helper images. Set `helper_image` only to
+use your own build, pinned by digest. See the README.
 
 ## Hosting
 
@@ -314,7 +310,7 @@ first.
 
 ```toml
 [aur]
-srcinfo_helper_image = "docker.io/yourorg/yesb-aur-helper@sha256:<digest>"  # required
+srcinfo_helper_image = "docker.io/yourorg/yesb-aur-helper@sha256:<digest>"  # default: yesb's image
 maintainer = "Your Name <you@example.com>"  # default: project.maintainer
 package_name = "myapp"          # default: project.id
 source = "packaging/PKGBUILD"

@@ -38,6 +38,7 @@ from yesb.config.model import (
     Rpm,
     RpmHosting,
 )
+from yesb.helpers.images import DEFAULT_IMAGES
 from yesb.paths import safe_object_path
 
 ARTIFACT_ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -358,7 +359,7 @@ class _Parser:
             scripts=self.scripts(table, DEB_SCRIPTS),
             section=table.str("section", "utils"),
             priority=table.str("priority", "optional"),
-            helper_image=self.helper_image(table, "helper_image"),
+            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["deb"]),
         )
 
     def rpm(self, table, project_id):
@@ -367,7 +368,7 @@ class _Parser:
             release=table.str("release", "1", pattern=SAFE_VERSION),
             relations=self.relations(table, RPM_RELATIONS, RPM_RELATION),
             scripts=self.scripts(table, RPM_SCRIPTS),
-            helper_image=self.helper_image(table, "helper_image"),
+            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["rpm"]),
         )
 
     def artifacts(self, table, project, build, deb, rpm):
@@ -509,7 +510,7 @@ class _Parser:
                 table.read.add(old)
                 table.fail(old, f"renamed to {new}")
         aur = Aur(
-            srcinfo_helper_image=self.helper_image(table, "srcinfo_helper_image", _REQUIRED),
+            srcinfo_helper_image=self.helper_image(table, "srcinfo_helper_image", DEFAULT_IMAGES["aur"] or _REQUIRED),
             maintainer=table.str("maintainer", project.maintainer),
             package_name=table.str("package_name", project.id, pattern=SAFE_IDENTIFIER),
             binary_package=table.str("binary_package", f"{project.id}-bin", pattern=SAFE_IDENTIFIER),

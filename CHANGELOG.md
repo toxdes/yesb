@@ -13,7 +13,7 @@
 - `[aur].binary = true` publishes `-bin`.
 - Per-format asset lists are one `[[package.assets]]`, with optional `formats`.
 - `[hosting.apt]` and `[hosting.rpm]` turn on those targets and hold `prefix`.
-- Helper images are required, pinned by digest, and built from the same yesb version.
+- yesb refuses an apt or rpm helper image whose helper code differs from its own. Delete `helper_image` and `srcinfo_helper_image` to use the images each yesb version names.
 - `yesb build` signs RPMs. Set `GPG_KEY_ID` for the build.
 - `[deb].architectures` and `[hosting.signing]` are removed.
 - `tar.<arch>` files are named `<id>_<version>_linux_<arch>.tar.gz`. Update links to the old names.

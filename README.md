@@ -26,7 +26,6 @@ license = "MIT"
 platforms = ["linux/amd64", "linux/arm64"]
 
 [deb]
-helper_image = "docker.io/yourorg/yesb-apt-helper@sha256:<digest>"
 
 [direct]
 artifacts = ["tar.amd64", "tar.arm64"]
@@ -130,16 +129,19 @@ It prints the secrets to set.
 
 ## Helper images
 
-yesb runs distro tools in digest-pinned images with no network or
-credentials. GPG keys stay on the host. Rebuild the images for each yesb
-version:
+yesb runs distro tools in images with no network or credentials. GPG keys
+stay on the host. Each yesb version names its own images by digest.
+
+To use your own image, build it from the same yesb version and set
+`helper_image`:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 --push \
-    -f docker/apt-helper.Dockerfile -t docker.io/yourorg/yesb-apt-helper:0.1.0 .
+    -f docker/apt-helper.Dockerfile -t docker.io/yourorg/yesb-apt-helper:2.0.0 .
 ```
 
-The same applies to `rpm-helper` and `aur-helper`.
+The same applies to `rpm-helper` and `aur-helper`. yesb refuses an apt or rpm
+image whose helper code differs from its own.
 
 ## Environment
 

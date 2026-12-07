@@ -60,7 +60,8 @@ yesb --env FILE publish TARGET...      # direct github apt rpm docker aur homebr
 
 ## Helper images
 
-- Pin by digest, built from the same yesb version.
+- Leave `helper_image` unset to use this yesb version's images.
+- A custom image is pinned by digest and built from the same yesb version.
 - Push only with the user's permission.
 - Never mount keys, sockets, or credentials into a helper.
 

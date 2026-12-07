@@ -1,11 +1,11 @@
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from yesb import __version__
 from yesb.config.model import LintOverride
-from yesb.helpers import container
+from yesb.helpers import container, images
 from yesb.lint import LINTIAN, NAMCAP, RPMLINT, Finding, unaccepted
 
 IMAGE = "example/helper@sha256:" + "a" * 64
@@ -69,22 +69,31 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual(unused, [stale])
 
 
-class HelperVersionTests(unittest.TestCase):
+class HelperCodeTests(unittest.TestCase):
     def check(self, stdout, returncode=0):
-        container.require_helper_version.cache_clear()
-        self.addCleanup(container.require_helper_version.cache_clear)
+        container.require_helper_code.cache_clear()
+        self.addCleanup(container.require_helper_code.cache_clear)
         completed = subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
-        with patch.object(container.subprocess, "run", return_value=completed):
-            container.require_helper_version(IMAGE)
+        with patch.object(container.subprocess, "run", return_value=completed) as run:
+            container.require_helper_code(IMAGE)
+        return run.call_args.args[0]
 
-    def test_accepts_a_helper_from_this_version(self):
-        self.check(f"{__version__}\n")
+    def test_accepts_a_helper_with_this_code(self):
+        command = self.check(f"{images.code_hash()}\n")
+        probe = subprocess.run([sys.executable, *command[-2:]], check=True, capture_output=True, text=True)
+        self.assertEqual(probe.stdout.strip(), images.code_hash())
 
-    def test_rejects_a_helper_from_another_version_or_without_yesb(self):
-        with self.assertRaisesRegex(RuntimeError, f"has 0.0.1, this is yesb {__version__}; rebuild it"):
-            self.check("0.0.1\n")
-        with self.assertRaisesRegex(RuntimeError, f"has no yesb, this is yesb {__version__}"):
-            self.check("", returncode=1)
+    def test_rejects_a_helper_with_other_code_or_without_yesb(self):
+        for stdout, returncode in (("0" * 64 + "\n", 0), ("", 1)):
+            with self.subTest(stdout=stdout), self.assertRaisesRegex(RuntimeError, "runs other helper code"):
+                self.check(stdout, returncode)
+
+    def test_default_images_run_this_code(self):
+        self.assertEqual(
+            images.DEFAULT_CODE,
+            images.code_hash(),
+            "helper code changed: push new deb and rpm helper images, then update DEFAULT_IMAGES and DEFAULT_CODE",
+        )
 
 
 if __name__ == "__main__":
