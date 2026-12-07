@@ -24,4 +24,3 @@ depends = ["libc6"]
 postinst = "packaging/postinst"
 
 [rpm]
-requires = ["glibc"]

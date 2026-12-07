@@ -42,6 +42,7 @@
 - Reproducible debs, RPMs, and archives.
 - Maintainer scripts and more package relationships.
 - Debs and RPMs build in the helper images without emulation, so arm64 packaging no longer needs QEMU.
+- RPMs require the libraries their binaries link. Library entries in `[rpm].requires`, such as `glibc`, can go.
 
 ### Fixed
 

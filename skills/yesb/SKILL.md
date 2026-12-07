@@ -30,6 +30,7 @@ Never add yesb to the project's dependencies.
 Rules:
 
 - Derive dependencies from the built binary. Never invent them.
+- Leave libraries out of `[rpm].requires`. RPMs find them.
 - Fix lint findings. Override only with a reason a reviewer accepts.
 - Keep secrets out of `release.toml`, build arguments, and output.
 

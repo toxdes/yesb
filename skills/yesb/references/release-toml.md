@@ -249,6 +249,9 @@ recommends = ["less"]           # also suggests, conflicts, provides, obsoletes
 post = "packaging/post"
 ```
 
+- RPMs require the libraries their binaries link, found by `rpmbuild`. List
+  only other needs in `requires`, such as programs the app runs. Debs get no
+  automatic library dependencies: list them in `depends`.
 - Script paths are relative to the project root.
 - A `postinst` or `post` script that gets the systemd lines must start with
   `#!/bin/sh`.
