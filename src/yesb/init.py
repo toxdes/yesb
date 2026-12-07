@@ -319,7 +319,7 @@ def release_toml(answers, root):
     if "apk" in targets:
         lines += ["", "[hosting.apk]"]
     if "aur" in targets:
-        lines += ["", "[aur]", "binary = true"]
+        lines += ["", "[aur.bin]"]
     if "homebrew" in targets:
         lines += [
             "",
@@ -328,8 +328,10 @@ def release_toml(answers, root):
             f"formula = {toml_string(answers['id'])}",
             "",
             "[homebrew.archives]",
-            'universal = "macos"',
+            'macos = "macos"',
         ]
+        if set(archs) == {"amd64", "arm64"}:
+            lines += ['linux_amd64 = "tar.amd64"', 'linux_arm64 = "tar.arm64"']
     if "docker" in targets:
         lines += ["", "[docker]", f"image = {toml_string(answers['image'])}"]
     if "install" in targets:
@@ -380,7 +382,7 @@ def next_steps(root, answers):
     if "docker" in targets and not (root / "Dockerfile.runtime").is_file():
         steps.append("write Dockerfile.runtime, the Dockerfile for the image")
     if "homebrew" in targets:
-        steps.append(f"build {answers['id']}_<version>_darwin_universal.tar.gz on macOS into dist/")
+        steps.append("set [artifacts.macos] source to the archive your macOS build writes")
     if "apk" in targets:
         steps.append("create the apk signing key and set APK_PRIVATE_KEY_FILE to its path:\n"
                      "      openssl genrsa -out apk.rsa 4096")

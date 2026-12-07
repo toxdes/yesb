@@ -44,7 +44,7 @@ formula = "example"
 remote = "git@github.com:o/homebrew-tap.git"
 
 [homebrew.archives]
-universal = "tar.amd64"
+macos = "tar.amd64"
 
 [install]
 """.replace("{digest}", "a" * 64)

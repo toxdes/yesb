@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from yesb import __version__, ci, cloudflare, init
+from yesb import __version__, ci, init
 from yesb.build import build
 from yesb.config import ConfigError, load_config
 from yesb.env import load_env_file
@@ -52,7 +52,7 @@ def _lint(args):
     for finding in remaining:
         print(finding)
     for override in unused:
-        print(f"package.lint.overrides: unused: {override.tool} {override.tag}")
+        print(f"lint.overrides: unused: {override.tool} {override.tag}")
     if remaining or unused:
         return 1
     print(f"{' '.join(sorted(tools))}: clean")
@@ -115,14 +115,6 @@ def _serve(args):
         module.serve_repository(_config(args), Path(workdir))
 
 
-def _cache_purge(args):
-    return 0 if cloudflare.purge(args.hostname, dry_run=args.dry_run) else 1
-
-
-def _cache_ttl(args):
-    return 0 if (cloudflare.set_ttl() if args.set else cloudflare.show_ttl()) else 1
-
-
 def parser():
     root = argparse.ArgumentParser(prog="yesb", description="Build and publish application releases.")
     root.add_argument("-V", "--version", action="version", version=f"yesb {__version__}")
@@ -148,7 +140,7 @@ def parser():
 
     for name, help, handler in (
         ("plan", "show what publishing would change; exit 2 when it would change something", _plan),
-        ("publish", "publish targets, printing each plan before applying it", _publish),
+        ("publish", "publish targets, printing each object as it lands", _publish),
     ):
         command = commands.add_parser(
             name, help=help, epilog=f"targets, in publication order: {' '.join(TARGET_NAMES)}"
@@ -168,16 +160,6 @@ def parser():
     command = commands.add_parser("serve", help="serve a repository locally for install tests")
     command.add_argument("repository", choices=("apt", "rpm", "apk"))
     command.set_defaults(handler=_serve)
-
-    cache = commands.add_parser("cache", help="manage the Cloudflare cache")
-    actions = cache.add_subparsers(dest="action", required=True, metavar="ACTION")
-    command = actions.add_parser("purge", help="purge one hostname")
-    command.add_argument("hostname")
-    command.add_argument("--dry-run", action="store_true", help="print the request; send nothing")
-    command.set_defaults(handler=_cache_purge)
-    command = actions.add_parser("ttl", help="show browser and edge cache TTLs")
-    command.add_argument("--set", action="store_true", help="set TTLs from CLOUDFLARE_BROWSER_TTL and CLOUDFLARE_EDGE_TTL")
-    command.set_defaults(handler=_cache_ttl)
     return root
 
 

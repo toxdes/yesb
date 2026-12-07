@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,7 @@ from yesb import apk, install, package
 from yesb.config.model import DEB_RELATIONS, apk_version, package_version
 from yesb.helpers.container import build_package, sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
+from yesb.progress import size
 from yesb.signing import signer_from_env
 
 APPIMAGE = Path(__file__).with_name("appimage.py")
@@ -297,7 +299,7 @@ def run_packager(config, staging):
         raise RuntimeError(f"build.dockerfile: not a file: {settings.dockerfile}")
     require_buildx(settings.archs)
     built = config.built()
-    print(f"\nBuilding {config.project.id} for {', '.join(arch.platform for arch in settings.archs)} ...\n")
+    print(f"building {config.project.id} {config.project.version} for {' '.join(arch.platform for arch in settings.archs)}")
     with tempfile.TemporaryDirectory(prefix="yesb-build-") as directory:
         workdir = Path(directory)
         if any(artifact.format == "appimage" for artifact in built):
@@ -315,7 +317,7 @@ def run_packager(config, staging):
         signer = config.apk and apk_signer(config)
         for arch, entry in spec["archs"].items():
             for format, file in entry["files"].items():
-                print(f"  {file}")
+                print(f"packaging {file}", flush=True)
                 if format == "tar":
                     package.build(format, arch, spec, tree[arch], staging)
                 elif format == "apk":
@@ -334,7 +336,7 @@ def export_trees(config, trees, target=None):
 def apk_signer(config):
     signer = apk.signer_from_env(config.hosting.origin)
     if signer is None:
-        print(f"{apk.KEY_ENV} is unset: apk packages are unsigned")
+        print(f"warning: {apk.KEY_ENV} is unset: apks are unsigned", file=sys.stderr)
     return signer
 
 
@@ -360,7 +362,7 @@ def sign_built_rpms(config, staging):
         return
     signer = signer_from_env(release_time(config.root))
     if signer is None:
-        print("GPG_KEY_ID is unset: RPMs are unsigned")
+        print("warning: GPG_KEY_ID is unset: RPMs are unsigned", file=sys.stderr)
         return
     sign_rpms(config.rpm.helper_image, rpms, signer)
 
@@ -371,7 +373,7 @@ def build(config):
     files = [artifact.file for artifact in built]
     files += [artifact.file for artifact in config.artifacts.values() if artifact.source is not None]
     if not files:
-        raise RuntimeError("nothing to build: add [deb], [rpm], or artifacts that a destination uses")
+        raise RuntimeError("nothing to build: add [deb], [rpm], [apk], or artifacts that a destination uses")
 
     output_dir = config.build.output_dir
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -384,8 +386,9 @@ def build(config):
         missing = [name for name in files if not (staging / name).is_file()]
         if missing:
             raise RuntimeError(f"build did not produce: {', '.join(missing)}")
-        if config.aur and config.aur.git:
-            shutil.copy2(config.aur.git, staging / config.aur.git.name)
+        git = config.aur and config.aur.package("git")
+        if git:
+            shutil.copy2(git.recipe, staging / git.recipe.name)
         write_checksums(staging, files)
         if config.install:
             (staging / "install").write_text(install.script(config))
@@ -395,7 +398,8 @@ def build(config):
         if staging.exists():
             shutil.rmtree(staging)
 
-    print(f"\nPackages ({output_dir}):")
-    for artifact in sorted(output_dir.iterdir()):
-        if artifact.is_file():
-            print(f"  {artifact.name:<45s} {artifact.stat().st_size:>8,} bytes")
+    files = sorted(path for path in output_dir.iterdir() if path.is_file())
+    width = max(len(path.name) for path in files)
+    print(f"{output_dir.relative_to(config.root) if output_dir.is_relative_to(config.root) else output_dir}/")
+    for path in files:
+        print(f"  {path.name:<{width}}  {size(path.stat().st_size):>5}")

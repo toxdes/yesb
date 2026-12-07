@@ -24,6 +24,9 @@ artifacts = ["rpm.amd64", "rpm.arm64"]
 
 [aur]
 srcinfo_helper_image = "{HELPER}"
+
+[aur.git]
+recipe = "PKGBUILD.git"
 """
 
 
@@ -33,7 +36,7 @@ def scan(host):
 
 class CiTests(unittest.TestCase):
     def test_a_full_release_signs_pins_ssh_hosts_and_publishes_everything(self):
-        project = Project(self, FULL)
+        project = Project(self, FULL, files={"PKGBUILD.git": ""})
 
         path, secrets, known_hosts = ci.init(project.config(), scan=scan)
         text = path.read_text()
@@ -67,7 +70,7 @@ class CiTests(unittest.TestCase):
         self.assertEqual(ci.secrets(Project(self, toml).config()), list(ci.STORAGE))
 
     def test_keeps_an_existing_workflow_unless_forced(self):
-        project = Project(self, FULL, files={".github/workflows/release.yml": "mine"})
+        project = Project(self, FULL, files={".github/workflows/release.yml": "mine", "PKGBUILD.git": ""})
 
         with self.assertRaisesRegex(RuntimeError, "exists; pass --force"):
             ci.init(project.config(), scan=scan)

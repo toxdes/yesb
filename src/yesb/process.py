@@ -15,7 +15,7 @@ def run(command, **kwargs):
 def check_tools(*tools):
     missing = [tool for tool in tools if shutil.which(tool) is None]
     if missing:
-        raise RuntimeError(f"missing required tool(s): {', '.join(missing)}")
+        raise RuntimeError(f"not found in PATH: {' '.join(missing)}")
 
 
 def git_revision(directory):
@@ -42,7 +42,9 @@ def require_buildx(archs):
             check=True,
         )
     except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"Docker Buildx is not ready: {error}") from error
+        detail = (error.stderr or b"").strip()
+        detail = detail.decode(errors="replace") if isinstance(detail, bytes) else detail
+        raise RuntimeError(f"docker buildx is not ready: {detail.splitlines()[-1] if detail else error}") from None
     platform_line = next(
         (line.strip() for line in result.stdout.splitlines() if line.strip().startswith("Platforms:")),
         "",
@@ -57,8 +59,8 @@ def require_buildx(archs):
     ]
     if missing:
         raise RuntimeError(
-            f"Buildx builder does not support: {', '.join(missing)}; "
-            "configure binfmt/QEMU, then inspect the builder again"
+            f"the buildx builder lacks {' '.join(missing)}; register QEMU with: "
+            "docker run --privileged --rm tonistiigi/binfmt --install all"
         )
 
 

@@ -91,7 +91,9 @@ binary = "example"
 source = "LICENSE"
 dest = "/usr/share/licenses/example/LICENSE"
 
-[package.appimage]
+[package.lint]
+
+[appimage]
 icon = "example.png"
 """
         )
@@ -101,7 +103,8 @@ icon = "example.png"
             [
                 f"package.binary: {removed}",
                 f"package.assets: {removed}",
-                "package.appimage.icon: must be an absolute package path",
+                "package.lint: moved to [lint]",
+                "appimage.icon: must be an absolute package path",
             ],
         )
         appimage = Project(self, PACKAGES).config().package.appimage
@@ -129,19 +132,19 @@ postinst = "missing.sh"
         problems = self.problems(
             PACKAGES
             + """
-[[package.lint.overrides]]
+[[lint.overrides]]
 tool = "lintian"
 tag = "no-copyright-file"
 
-[[package.lint.overrides]]
+[[lint.overrides]]
 tool = "pylint"
 tag = "x"
 reason = "y"
 """
         )
 
-        self.assertIn("package.lint.overrides[0].reason: required", problems)
-        self.assertIn("package.lint.overrides[1].tool: must be one of: lintian, rpmlint, namcap", problems)
+        self.assertIn("lint.overrides[0].reason: required", problems)
+        self.assertIn("lint.overrides[1].tool: must be one of: lintian, rpmlint, namcap", problems)
 
     def test_long_description_rejects_tabs(self):
         problems = self.problems(PACKAGES.replace('license = "MIT"', 'license = "MIT"\nlong_description = "a\\tb"'))
@@ -204,13 +207,13 @@ reason = "y"
         self.assertEqual(problems, ["direct.artifacts: unknown ID 'tar.arm64'; known: appimage.amd64, tar.amd64"])
 
     def test_recipes_download_only_published_files(self):
-        aur = '\n[aur]\nsrcinfo_helper_image = "example/aur@sha256:' + "a" * 64 + '"\nbinary = true\n'
+        aur = '\n[aur]\nsrcinfo_helper_image = "example/aur@sha256:' + "a" * 64 + '"\n\n[aur.bin]\n'
         both = '\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n'
-        self.assertEqual(self.problems(aur + both), ["aur.binary: requires [downloads] from = ..."])
+        self.assertEqual(self.problems(aur + both), ["aur.bin: requires [downloads] from = ..."])
 
         downloads = '\n[downloads]\nfrom = "direct"\n\n[hosting]\npublic_base_url = "https://example.com"\n'
         problems = self.problems(aur + both + downloads + '\n[direct]\nartifacts = ["tar.amd64"]\n')
-        self.assertEqual(problems, ["aur.binary: [downloads] from = direct does not publish tar.arm64"])
+        self.assertEqual(problems, ["aur.bin: [downloads] from = direct does not publish tar.arm64"])
 
     def test_downloads_come_from_the_only_destination(self):
         hosting = '\n[hosting]\npublic_base_url = "https://example.com"\n'
@@ -296,21 +299,35 @@ reason = "y"
         self.assertEqual(problems, ["build.output_dir: must stay inside the project root"])
 
     def test_aur_relationships_are_validated(self):
-        aur = '\n[aur]\nsrcinfo_helper_image = "example/aur@sha256:' + "a" * 64 + '"\n'
+        aur = '\n[aur]\nsrcinfo_helper_image = "example/aur@sha256:' + "a" * 64 + '"\n\n[aur.git]\nrecipe = "VERSION"\n'
         for setting, message in (
-            ('provides = ["example>{version}"]', "aur.provides: invalid package relation: 'example>{version}'"),
-            ('provides = ["example=$(uname)"]', "aur.provides: invalid package relation: 'example=$(uname)'"),
-            ('conflicts = ["example-bin"]', "aur.conflicts: must not name the package itself: example-bin"),
+            ('provides = ["example>{version}"]', "aur.git.provides: invalid package relation: 'example>{version}'"),
+            ('provides = ["example=$(uname)"]', "aur.git.provides: invalid package relation: 'example=$(uname)'"),
+            ('conflicts = ["example-git"]', "aur.git.conflicts: must not name the package itself: example-git"),
         ):
             with self.subTest(setting=setting):
                 self.assertEqual(self.problems(aur + setting + "\n"), [message])
 
+    def test_old_aur_keys_name_their_tables(self):
+        aur = '\n[aur]\nsrcinfo_helper_image = "example/aur@sha256:' + "a" * 64 + '"\n'
+        problems = self.problems(aur + 'binary = true\ngit = "VERSION"\nbinary_package = "x"\n')
+        self.assertEqual(problems, [
+            "aur.binary_package: moved to [aur.bin] name",
+            "aur.binary: moved to [aur.bin], an empty table",
+            "aur.git: moved to [aur.git] recipe",
+        ])
+
+    def test_docker_builds_the_build_platforms_unless_set(self):
+        toml = '\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[docker]\nimage = "docker.io/o/example"\ndockerfile = "VERSION"\n'
+        archs = Project(self, toml).config().docker.archs
+        self.assertEqual([arch.platform for arch in archs], ["linux/amd64", "linux/arm64"])
+
     def test_homebrew_archives_must_name_artifacts(self):
         problems = self.problems(
-            '\n[homebrew]\ntap = "example/tap"\nformula = "example"\narchives = { universal = "missing" }\n'
+            '\n[homebrew]\ntap = "example/tap"\nformula = "example"\narchives = { macos = "missing" }\n'
         )
 
-        self.assertIn("homebrew.archives.universal: unknown artifact ID 'missing'", problems)
+        self.assertIn("homebrew.archives.macos: unknown artifact ID 'missing'", problems)
 
 
 if __name__ == "__main__":

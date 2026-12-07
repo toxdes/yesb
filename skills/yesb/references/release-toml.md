@@ -88,8 +88,10 @@ source = "artifacts/myapp-windows.zip" # optional; yesb build copies it to dist/
 ```
 
 - IDs use lowercase letters, digits, `.`, `_`, and `-`.
-- IDs that start with `deb`, `rpm`, `tar`, or `appimage` are reserved.
-- Without `source`, your build must write `file` to the output directory.
+- IDs that start with `deb`, `rpm`, `apk`, `tar`, or `appimage` are reserved.
+- Without `source`, put `file` in the output directory after `yesb build`,
+  which replaces that directory. A CI job can download it there before
+  `yesb publish`.
 
 ## Direct and GitHub
 
@@ -210,7 +212,7 @@ FROM files
 ```
 
 ```toml
-[package.appimage]
+[appimage]
 binary = "/usr/bin/myapp"       # default: /usr/bin/<project.id>
 icon = "/usr/share/icons/hicolor/256x256/apps/myapp.png"
 desktop = "/usr/share/applications/myapp.desktop"
@@ -219,7 +221,7 @@ desktop = "/usr/share/applications/myapp.desktop"
 ## Lint
 
 ```toml
-[[package.lint.overrides]]
+[[lint.overrides]]
 tool = "rpmlint"                # lintian, rpmlint, or namcap
 tag = "statically-linked-binary"
 reason = "linked statically so one binary runs on every distribution"
@@ -367,7 +369,7 @@ location /apt/pool/gh/ {
 image = "docker.io/yourorg/myapp"       # no tag or digest
 dockerfile = "Dockerfile.runtime"       # default
 context = "."                           # default
-platforms = ["linux/amd64", "linux/arm64"]
+platforms = ["linux/amd64", "linux/arm64"]  # default: [build].platforms
 target = "runtime"                      # optional stage name
 publish_latest = false                  # default; true also pushes :latest
 
@@ -384,36 +386,36 @@ first.
 [aur]
 srcinfo_helper_image = "docker.io/yourorg/yesb-aur-helper@sha256:<digest>"  # default: yesb's image
 maintainer = "Your Name <you@example.com>"  # default: project.maintainer
-package_name = "myapp"          # default: project.id
-source = "packaging/PKGBUILD"
-git = "packaging/PKGBUILD.git"
-git_package = "myapp-git"       # default: <project.id>-git
-binary_package = "myapp-bin"    # default: <project.id>-bin
-binary = true                   # default: false
+
+[aur.source]                    # package myapp, built from the release tag
+recipe = "packaging/PKGBUILD"
+name = "myapp"                  # default: project.id
+
+[aur.git]                       # package myapp-git, built from the latest commit
+recipe = "packaging/PKGBUILD.git"
+name = "myapp-git"              # default: <source name>-git
+
+[aur.bin]                       # package myapp-bin, generated from tar.amd64 and tar.arm64
+name = "myapp-bin"              # default: <source name>-bin
 depends = ["example-lib"]
 provides = ["myapp={version}"]  # replaces the default
 conflicts = ["myapp", "old-app"] # replaces the default
 ```
 
-| Package | Set by | Recipe |
-|---|---|---|
-| `myapp` | `source` | yours, built from the release tag |
-| `myapp-git` | `git` | yours, built from the latest commit |
-| `myapp-bin` | `binary = true` | generated, downloads `tar.amd64` and `tar.arm64` |
+Each table turns on its package. `yesb publish aur` pushes only changed
+recipes to `aur@aur.archlinux.org`.
 
-`yesb publish aur` pushes only changed recipes to `aur@aur.archlinux.org`.
-
-The `source` recipe must:
+The `[aur.source]` recipe must:
 
 - pin the tag, as in `#tag=v${pkgver}`
 - have no `pkgver()` function
-- use `package_name`
+- use the package's `name`
 
 yesb sets its `pkgver` for each release. For pre-releases, set `_version=` in
 the recipe and pin `#tag=v${_version}`. yesb sets `_version` to the version
 with its `-`.
 
-`myapp-bin` and `myapp-git` must provide and conflict with `myapp`. A
+`myapp-git` and `myapp-bin` must provide and conflict with `myapp`. A
 generated recipe has:
 
 ```sh
@@ -423,8 +425,9 @@ conflicts=('myapp')
 
 Write the same lines in your `-git` recipe, with double quotes so `${pkgver}`
 expands. yesb checks the `.SRCINFO` before it pushes. `provides` and
-`conflicts` in `[aur]` replace these defaults. `{version}` is their only
-placeholder. An empty array turns the check off.
+`conflicts` in `[aur.git]` or `[aur.bin]` replace these defaults for that
+package. `{version}` is their only placeholder. An empty array turns the
+check off.
 
 ## Homebrew
 
@@ -436,14 +439,24 @@ branch = "main"                 # default
 formula = "myapp"
 binary = "myapp"                # default: project.id; installed into bin
 
-[[homebrew.assets]]
+[[homebrew.assets]]                # macOS only
 source = "share/man/man1/myapp.1"   # path in the archive
 destination = "man1"                # Homebrew install method, such as man1, share, include
 
-[homebrew.archives]             # artifact IDs
-x86_64 = "macos.amd64"
-arm64 = "macos.arm64"           # or: universal = "macos"
+[homebrew.archives]             # artifact IDs; list macOS, Linux, or both
+macos_amd64 = "macos.amd64"
+macos_arm64 = "macos.arm64"     # or: macos = "macos", one universal archive
+linux_amd64 = "tar.amd64"
+linux_arm64 = "tar.arm64"
 ```
+
+Homebrew runs on macOS and Linux. The formula gives each OS its own
+archives. With one OS listed, it also has `depends_on :macos` or
+`depends_on :linux`.
+
+On Linux, Homebrew installs the whole `tar.<arch>` tree into its prefix, so
+man pages and completions need no `assets`. On macOS, it installs `binary`
+and each asset.
 
 `yesb publish homebrew` computes checksums locally, writes
 `Formula/myapp.rb`, and pushes the tap. It uploads nothing.

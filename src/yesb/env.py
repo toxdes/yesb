@@ -10,7 +10,6 @@ def load_env_file(path):
     env_file = Path(path)
     if not env_file.is_file():
         raise RuntimeError(f"{path}: not found")
-    loaded = 0
     for lineno, raw in enumerate(env_file.read_text().splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -22,13 +21,11 @@ def load_env_file(path):
         key = key.strip()
         if key not in os.environ:
             os.environ[key] = value.strip()
-            loaded += 1
-    print(f"Loaded {loaded} variable(s) from {path}")
 
 
 def require_env(*names):
     """Return the named variables, failing when any is unset or empty."""
     missing = [name for name in names if not os.environ.get(name)]
     if missing:
-        raise RuntimeError(f"missing environment variable(s): {', '.join(missing)}; set them or pass --env FILE")
+        raise RuntimeError(f"not set: {' '.join(missing)} (export them or pass --env FILE)")
     return {name: os.environ[name] for name in names}

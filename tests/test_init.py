@@ -55,7 +55,7 @@ class InitTests(unittest.TestCase):
         config = load_config(root / "release.toml")
         self.assertEqual(config.project.license, "MIT")
         self.assertEqual(config.downloads.host, "direct")
-        self.assertTrue(config.aur.binary and config.homebrew and config.docker and config.install)
+        self.assertTrue(config.aur.package("bin") and config.homebrew and config.docker and config.install)
         self.assertIn("yesb init --yes --id tool", output)
 
     def test_the_printed_command_gives_the_same_files(self):

@@ -12,12 +12,12 @@ homepage = "https://example.com/greet"
 license = "MIT"
 license_file = "LICENSE"
 
-[[package.lint.overrides]]
+[[lint.overrides]]
 tool = "lintian"
 tag = "shared-library-lacks-prerequisites"
 reason = "lintian reads the static-pie greet binary as a shared library"
 
-[[package.lint.overrides]]
+[[lint.overrides]]
 tool = "rpmlint"
 tag = "statically-linked-binary"
 reason = "greet is linked statically so one binary runs on every distribution"
@@ -30,5 +30,7 @@ reason = "greet is linked statically so one binary runs on every distribution"
 artifacts = ["tar.amd64"]
 
 [aur]
-git = "packaging/PKGBUILD"
 srcinfo_helper_image = "yesb-fixture/aur-helper@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[aur.git]
+recipe = "packaging/PKGBUILD"

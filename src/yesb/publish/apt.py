@@ -140,7 +140,6 @@ def stage(config, repo, existing_packages, history=None):
     """Build the repository in the helper image; return its manifest of keys."""
     check_tools("docker")
     repo.mkdir()
-    print(f"Building apt repository in {repo} ...")
     options = repository_options(config, existing_packages, history)
     return prepare_repository("apt", config.deb.helper_image, repo, find_debs(config), options)
 

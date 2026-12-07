@@ -1,6 +1,6 @@
 """Lint built packages and AUR recipes in pinned helper images.
 
-Errors and warnings fail unless [[package.lint.overrides]] accepts the tag.
+Errors and warnings fail unless [[lint.overrides]] accepts the tag.
 """
 
 import re

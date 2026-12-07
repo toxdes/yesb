@@ -100,7 +100,7 @@ def run_isolated(image, command, inputs, scratch="64m", outputs=None):
 def regular_tree(root):
     for path in root.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
-            raise RuntimeError(f"Helper output contains a nonregular entry: {path.relative_to(root)}")
+            raise RuntimeError(f"helper output contains a nonregular entry: {path.relative_to(root)}")
 
 
 def _read_messages(stream, messages, stopped):
@@ -151,7 +151,7 @@ def exchange(command, request, signer=None, policy=None):
     def remaining():
         duration = deadline - time.monotonic()
         if duration <= 0:
-            raise RuntimeError("Repository helper timed out")
+            raise RuntimeError("repository helper timed out")
         return duration
 
     def send(kind, **fields):
@@ -159,11 +159,11 @@ def exchange(command, request, signer=None, policy=None):
             outgoing.put((kind, fields), timeout=remaining())
             error = acknowledgements.get(timeout=remaining())
         except queue.Full as error:
-            raise RuntimeError("Repository helper timed out writing a message") from error
+            raise RuntimeError("repository helper timed out writing a message") from error
         except queue.Empty as error:
-            raise RuntimeError("Repository helper timed out writing a message") from error
+            raise RuntimeError("repository helper timed out writing a message") from error
         if error is not None:
-            raise RuntimeError(f"Repository helper protocol write failed: {error}") from error
+            raise RuntimeError(f"repository helper protocol write failed: {error}") from error
 
     try:
         send("prepare", **request)
@@ -172,19 +172,19 @@ def exchange(command, request, signer=None, policy=None):
             try:
                 response = messages.get(timeout=remaining())
             except queue.Empty as error:
-                raise RuntimeError("Repository helper timed out") from error
+                raise RuntimeError("repository helper timed out") from error
             if isinstance(response, Exception):
-                raise RuntimeError(f"Repository helper protocol failed: {response}") from response
+                raise RuntimeError(f"repository helper protocol failed: {response}") from response
             kind = response.get("kind")
             if kind == "complete":
                 if process.wait(timeout=min(30, remaining())) != 0:
-                    raise RuntimeError("Repository helper failed")
+                    raise RuntimeError("repository helper failed")
                 return
             if kind != "sign" or signer is None or request["operation"] != "sign":
-                raise RuntimeError("Unexpected repository helper signing request")
+                raise RuntimeError("unexpected repository helper signing request")
             signatures += 1
             if signatures > 4 * len(request["packages"]):
-                raise RuntimeError("Repository helper exceeded the signature request limit")
+                raise RuntimeError("repository helper exceeded the signature request limit")
             data = decode_data(response.get("data"))
             if policy is None:
                 raise RuntimeError("RPM signing requires an approved package policy")
@@ -210,10 +210,10 @@ def exchange(command, request, signer=None, policy=None):
 def prepare_repository(operation, image, destination, packages, options, *, existing_metadata=None, signer=None):
     """Build a repository in the helper; signer, when set, must have signed every RPM."""
     if operation not in {"apt", "rpm"}:
-        raise RuntimeError("Unsupported repository operation")
+        raise RuntimeError("unsupported repository operation")
     validate_options(operation, options)
     if destination.exists() and any(destination.iterdir()):
-        raise RuntimeError("Repository staging directory must be empty")
+        raise RuntimeError("repository staging directory must be empty")
     with _run_helper(operation, image, packages, options, existing_metadata=existing_metadata) as (outputs, names):
         manifest = validate_output(operation, outputs, names, options)
         if operation == "rpm":
@@ -240,7 +240,7 @@ def sign_rpms(image, packages, signer):
 def _run_helper(operation, image, packages, options, *, existing_metadata=None, signer=None):
     """Run one helper invocation; yield its output directory and the package names."""
     if not PINNED_IMAGE.fullmatch(image) and not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-        raise RuntimeError("Repository helper image must be pinned by sha256")
+        raise RuntimeError("repository helper image must be pinned by sha256")
     require_helper_code(image)
     with tempfile.TemporaryDirectory(prefix=f"yesb-{operation}-helper-") as directory:
         root = Path(directory)
@@ -252,7 +252,7 @@ def _run_helper(operation, image, packages, options, *, existing_metadata=None, 
         names = []
         for package in packages:
             if package.name in names:
-                raise RuntimeError("Duplicate helper package filename")
+                raise RuntimeError("duplicate helper package filename")
             names.append(package.name)
             shutil.copyfile(package, package_dir / package.name)
         policy = RpmSigningPolicy(list(package_dir.iterdir())) if operation == "sign" else None
@@ -291,7 +291,7 @@ def validate_options(operation, options):
     safe_object_path(options["prefix"])
     for key in ("package_name", "suite", "component"):
         if key in options and (not isinstance(options[key], str) or not SAFE_IDENTIFIER.fullmatch(options[key])):
-            raise RuntimeError(f"Repository option {key} must be a safe path component")
+            raise RuntimeError(f"repository option {key} must be a safe path component")
         if key in options:
             safe_object_path(options[key])
     history = options.get("history", {} if operation == "apt" else [])
@@ -303,11 +303,11 @@ def validate_options(operation, options):
         raise RuntimeError("RPM history must be a list of locations")
     if operation == "apt":
         if not options.get("archs") or any(arch not in {"amd64", "arm64"} for arch in options["archs"]):
-            raise RuntimeError("Unsupported APT architectures")
+            raise RuntimeError("unsupported APT architectures")
         for key in ("origin", "label"):
             value = options[key]
             if not isinstance(value, str) or not value or any(ord(char) < 32 or ord(char) == 127 for char in value):
-                raise RuntimeError(f"Repository option {key} must be a single line")
+                raise RuntimeError(f"repository option {key} must be a single line")
 
 
 def validate_apt_metadata(prefix, expected, options):
@@ -317,7 +317,7 @@ def validate_apt_metadata(prefix, expected, options):
                          "Components": options["component"], "Architectures": " ".join(options["archs"]),
                          "Origin": options["origin"], "Label": options["label"]}.items():
         if release.get_all(field) != [value]:
-            raise RuntimeError(f"Unexpected APT Release field: {field}")
+            raise RuntimeError(f"unexpected APT Release field: {field}")
     indexes = set()
     for arch in options["archs"]:
         index = dist / options["component"] / f"binary-{arch}" / "Packages"
@@ -334,7 +334,7 @@ def validate_apt_metadata(prefix, expected, options):
                 name = fields.get("Filename", "")
                 path = confined_path(prefix, name)
                 if path not in expected or fields.get("Architecture") != arch or name in current:
-                    raise RuntimeError("Unexpected APT package index entry")
+                    raise RuntimeError("unexpected APT package index entry")
                 if fields.get("SHA256") != digest(path) or fields.get("Size") != str(path.stat().st_size):
                     raise RuntimeError("APT package index checksum mismatch")
                 current[name] = stanza
@@ -373,13 +373,13 @@ def validate_output(operation, outputs, names, options):
         release = prefix / "repodata/repomd.xml"
         expected = [prefix / name for name in names]
     if not release.is_file() or not all(path.is_file() for path in expected):
-        raise RuntimeError("Repository helper did not produce the required packages and metadata")
+        raise RuntimeError("repository helper did not produce the required packages and metadata")
     allowed = {release, *expected}
     if operation == "apt":
         for path in expected:
             source = outputs.parent / "input/packages" / path.name
             if digest(source) != digest(path):
-                raise RuntimeError("Repository helper modified a Debian package")
+                raise RuntimeError("repository helper modified a Debian package")
         allowed.update(validate_apt_metadata(prefix, expected, options))
     else:
         records = metadata_records(release)
@@ -389,12 +389,12 @@ def validate_output(operation, outputs, names, options):
             if checksum is None or checksum.get("type") != "sha256" or checksum.text != digest(path):
                 raise RuntimeError("RPM repository metadata checksum mismatch")
             if path.name != f"{checksum.text}-{kind}.xml.gz":
-                raise RuntimeError("Unexpected RPM metadata filename")
+                raise RuntimeError("unexpected RPM metadata filename")
             allowed.add(path)
         retained = retained_rpm_paths(options["prefix"], options.get("existing_package_keys", ()), options["package_name"])
         validate_package_locations(prefix, [*retained, *history_paths(options.get("history", ())), *names])
     parents = {parent for path in allowed for parent in path.parents if parent.is_relative_to(outputs)}
     for path in outputs.rglob("*"):
         if path not in (parents if path.is_dir() else allowed):
-            raise RuntimeError(f"Unexpected helper output: {path.relative_to(outputs)}")
+            raise RuntimeError(f"unexpected helper output: {path.relative_to(outputs)}")
     return frozenset(path.relative_to(outputs).as_posix() for path in allowed)

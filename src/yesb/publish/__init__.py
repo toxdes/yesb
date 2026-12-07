@@ -47,8 +47,13 @@ def execute(config, targets, *, publish, allow_unsigned=False, verbose=False, bu
             if lock:
                 stack.callback(context.bucket.lock(lock))
             plan = target.module.plan(context)
-            print(render(plan, verbose=verbose), flush=True)
             plans.append(plan)
+            if publish and not plan.blockers:
+                print(plan.target, flush=True)
+                if not apply(plan, context, verbose=verbose):
+                    print("  (no changes)")
+                continue
+            print(render(plan, verbose=verbose), flush=True)
             if publish:
                 apply(plan, context)
     return plans

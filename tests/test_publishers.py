@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import re
 import subprocess
 import threading
 import tempfile
@@ -8,6 +9,8 @@ from unittest.mock import patch
 from pathlib import Path
 
 from support import MemoryBucket, MemoryReleases, Project
+
+from yesb.config import ConfigError
 
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
 from yesb.publish import apt, direct, github, repository, rpm
@@ -285,7 +288,7 @@ public_base_url = "https://downloads.example.com"
 [homebrew]
 tap = "example/tap"
 formula = "example"
-archives = { x86_64 = "macos.amd64", arm64 = "macos.arm64" }
+archives = { macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }
 
 [[homebrew.assets]]
 source = "share/man/man1/example.1"
@@ -305,12 +308,48 @@ class HomebrewTests(unittest.TestCase):
         formula = generate_formula(config, find_archives(config))
 
         self.assertIn("class Example < Formula", formula)
-        self.assertIn("on_intel do", formula)
-        self.assertIn("on_arm do", formula)
+        self.assertIn("depends_on :macos", formula)
+        self.assertIn("  on_macos do\n    on_intel do\n", formula)
+        self.assertIn("    on_arm do\n", formula)
+        self.assertNotIn("on_linux", formula)
         self.assertIn('bin.install "example"', formula)
         self.assertIn('man1.install "share/man/man1/example.1"', formula)
         self.assertIn('url "https://downloads.example.com/releases/example-1.2.3-macos-arm64.zip"', formula)
         self.assertEqual(config.homebrew.remote, "git@github.com:example/homebrew-tap.git")
+
+    def test_linux_archives_install_their_tree_and_each_os_gets_its_own(self):
+        toml = (
+            HOMEBREW.replace(
+                'archives = { macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }',
+                'archives = { macos = "macos.amd64", linux_amd64 = "tar.amd64", linux_arm64 = "tar.arm64" }',
+            )
+            .replace('artifacts = ["macos.amd64", "macos.arm64"]', 'artifacts = ["macos.amd64", "tar.amd64", "tar.arm64"]')
+            .replace("[artifacts.", '[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[artifacts.', 1)
+        )
+        files = {
+            "dist/example-1.2.3-macos-x86_64.zip": "mac",
+            "dist/example_1.2.3_linux_amd64.tar.gz": "linux intel",
+            "dist/example_1.2.3_linux_arm64.tar.gz": "linux arm",
+        }
+        config = Project(self, toml, files=files).config()
+
+        formula = generate_formula(config, find_archives(config))
+
+        self.assertNotIn("depends_on", formula)
+        self.assertIn('  on_macos do\n    url "https://downloads.example.com/releases/example-1.2.3-macos-x86_64.zip"', formula)
+        self.assertIn('  on_linux do\n    on_intel do\n      url "https://downloads.example.com/releases/example_1.2.3_linux_amd64.tar.gz"', formula)
+        self.assertIn('    if OS.linux?\n      prefix.install Dir["*"]\n    else\n      bin.install "example"', formula)
+
+    def test_archive_keys_name_an_os_and_cover_both_cpus(self):
+        cases = [
+            ('{ x86_64 = "macos.amd64", arm64 = "macos.arm64" }', "homebrew.archives.x86_64: renamed to macos_amd64"),
+            ('{ macos_amd64 = "macos.amd64" }', "homebrew.archives: macOS needs macos_amd64 and macos_arm64"),
+            ('{ macos = "macos.amd64", linux_amd64 = "tar.amd64" }', "homebrew.archives: Linux needs linux_amd64 and linux_arm64"),
+        ]
+        for archives, message in cases:
+            toml = HOMEBREW.replace('{ macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }', archives)
+            with self.subTest(archives), self.assertRaisesRegex(ConfigError, re.escape(message)):
+                Project(self, toml).config()
 
 
 class RepositoryTests(unittest.TestCase):

@@ -12,7 +12,7 @@ long_description = """
 Hello runs as its own system user and writes a greeting.
 It ships a systemd unit, a configuration file, and a manual page."""
 
-[[package.lint.overrides]]
+[[lint.overrides]]
 tool = "rpmlint"
 tag = "tmpfile-not-in-filelist"
 reason = "systemd-tmpfiles creates /var/lib/hello on install"

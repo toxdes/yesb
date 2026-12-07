@@ -59,7 +59,7 @@ def plan_release(context, plan, existing, packages, marker_key, name):
         plan.actions += [Upload(key, path, Change.KEEP) for key, path in packages.items()]
         plan.actions.append(Upload(marker_key, context.workdir / "marker", Change.KEEP))
     else:
-        plan.blockers.append(f"{name} is partially published; existing object(s): {', '.join(state)}")
+        plan.blockers.append(f"{name} is partially published; present: {' '.join(state)}")
     return False
 
 
@@ -104,11 +104,9 @@ def check_redirect(context, plan, path, file):
 def serve(directory, instructions, port=8080):
     """Serve a staged repository until interrupted."""
     os.chdir(directory)
-    print(f"Serving repository on http://0.0.0.0:{port}")
-    print("Test with:\n")
+    print(f"serving http://0.0.0.0:{port}/ until Ctrl+C; test with:")
     for line in instructions(port):
         print(f"  {line}")
-    print("\nPress Ctrl+C to stop.")
     server = http.server.HTTPServer(("0.0.0.0", port), http.server.SimpleHTTPRequestHandler)
     try:
         server.serve_forever()

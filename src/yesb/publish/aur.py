@@ -38,7 +38,7 @@ package() {{
 def generate_srcinfo(repo, helper_image=None):
     """Generate AUR metadata in its pinned Arch helper."""
     if helper_image is None:
-        raise RuntimeError("Configure [aur].srcinfo_helper_image; host makepkg is not used")
+        raise RuntimeError("aur.srcinfo_helper_image: required")
     result = run_isolated(
         helper_image,
         ["sh", "-c", "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo"],
@@ -93,11 +93,11 @@ def release_archives(config):
 HOST = "aur.archlinux.org"
 
 
-def recipe(config, kind):
+def recipe(config, package):
     """Render a project-owned PKGBUILD with this release's static pkgver."""
-    template = config.aur.source if kind == "source" else config.aur.git
+    template = package.recipe
     pkgbuild = template.read_text()
-    if kind == "source" and re.search(r"^\s*(?:function\s+)?pkgver\s*(?:\(\s*\))?\s*\{", pkgbuild, re.MULTILINE):
+    if package.kind == "source" and re.search(r"^\s*(?:function\s+)?pkgver\s*(?:\(\s*\))?\s*\{", pkgbuild, re.MULTILINE):
         raise RuntimeError(f"{template}: stable source recipes must not define pkgver()")
     pkgbuild, replacements = re.subn(
         r"^\s*pkgver\s*=.*$", f"pkgver={pacman_version(config.project.version)}", pkgbuild, count=1, flags=re.MULTILINE
@@ -110,20 +110,20 @@ def recipe(config, kind):
 
 def binary_recipe(config, archives, maintainer):
     aur, project = config.aur, config.project
-    package_name = aur.binary_package
-    relationships = aur.relationships(pacman_version(project.version), package_name)
+    package = aur.package("bin")
+    relationships = aur.relationships(pacman_version(project.version), package)
     arrays = {key: " ".join(shlex.quote(value) for value in values) for key, values in relationships.items()}
-    if aur.provides is None and package_name != aur.package_name:
-        arrays["provides"] = f'"{aur.package_name}=${{pkgver}}"'
+    if package.provides is None and package.name != aur.canonical:
+        arrays["provides"] = f'"{aur.canonical}=${{pkgver}}"'
     return BIN_PKGBUILD_TEMPLATE.format(
         maintainer=maintainer,
-        package_name=package_name,
+        package_name=package.name,
         version=pacman_version(project.version),
         description=project.description or project.name,
         url=project.homepage or project.repository or "",
         license=project.license or "custom",
         project_id=project.id,
-        depends=" ".join(f"'{dependency}'" for dependency in aur.depends),
+        depends=" ".join(f"'{dependency}'" for dependency in package.depends),
         **arrays,
         url_amd64=archives["x86_64"][0],
         url_arm64=archives["aarch64"][0],
@@ -132,9 +132,10 @@ def binary_recipe(config, archives, maintainer):
     )
 
 
-def package_update(context, package_name, pkgbuild):
+def package_update(context, package, pkgbuild):
     """Plan one AUR repository update: clone it, render .SRCINFO, compare."""
     config, aur = context.config, context.config.aur
+    package_name = package.name
     version = pacman_version(config.project.version)
     checkout = context.workdir / package_name
     run(["git", "clone", "--quiet", "--", f"aur@{HOST}:{package_name}.git", str(checkout)])
@@ -143,7 +144,7 @@ def package_update(context, package_name, pkgbuild):
     pkgbuild = pkgbuild.rstrip("\n") + "\n"
     (staged / "PKGBUILD").write_text(pkgbuild)
     srcinfo = generate_srcinfo(staged, aur.srcinfo_helper_image)
-    validate_relationships(srcinfo, package_name, aur.relationships(version, package_name))
+    validate_relationships(srcinfo, package_name, aur.relationships(version, package))
 
     files = {"PKGBUILD": pkgbuild, ".SRCINFO": srcinfo}
     current = {name: (checkout / name).read_text() if (checkout / name).exists() else None for name in files}
@@ -170,18 +171,13 @@ def plan(context):
         raise RuntimeError("aur.maintainer: required (defaults to project.maintainer)")
     check_tools("git", "ssh", "docker")
     result = Plan("aur")
-    result.actions += [package_update(context, name, pkgbuild) for name, pkgbuild in recipes(config, maintainer)]
+    result.actions += [package_update(context, package, pkgbuild) for package, pkgbuild in recipes(config, maintainer)]
     return result
 
 
 def recipes(config, maintainer):
-    """Return (package name, PKGBUILD) for every configured AUR package."""
-    aur = config.aur
-    rendered = []
-    if aur.source:
-        rendered.append((aur.package_name, recipe(config, "source")))
-    if aur.git:
-        rendered.append((aur.git_package, recipe(config, "git")))
-    if aur.binary:
-        rendered.append((aur.binary_package, binary_recipe(config, release_archives(config), maintainer)))
-    return rendered
+    """Return (package, PKGBUILD) for every configured AUR package."""
+    return [
+        (package, binary_recipe(config, release_archives(config), maintainer) if package.kind == "bin" else recipe(config, package))
+        for package in config.aur.packages
+    ]

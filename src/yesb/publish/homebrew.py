@@ -30,16 +30,35 @@ def generate_formula(config, archives):
         f"  homepage {ruby_string(project.homepage or project.repository or '')}",
         f"  version {ruby_string(project.version)}",
     ]
-    for archive, path in archives:
-        url = ruby_string(config.downloads.url(archive.artifact))
-        checksum = ruby_string(compute_hashes(path)[2])
-        if archive.architecture == "universal":
-            lines += [f"  url {url}", f"  sha256 {checksum}"]
-        else:
-            method = "on_intel" if archive.architecture == "x86_64" else "on_arm"
-            lines += [f"  {method} do", f"    url {url}", f"    sha256 {checksum}", "  end"]
-    lines += ["", "  def install", f"    bin.install {ruby_string(homebrew.binary)}"]
-    lines += [f"    {asset.destination}.install {ruby_string(asset.source)}" for asset in homebrew.assets]
+    systems = sorted({archive.os for archive, _ in archives})
+    if len(systems) == 1:
+        lines.append(f"  depends_on :{systems[0]}")
+    for system in systems:
+        lines += ["", f"  on_{system} do"]
+        for archive, path in archives:
+            if archive.os != system:
+                continue
+            source = [
+                f"url {ruby_string(config.downloads.url(archive.artifact))}",
+                f"sha256 {ruby_string(compute_hashes(path)[2])}",
+            ]
+            if archive.cpu is None:
+                lines += [f"    {line}" for line in source]
+            else:
+                lines += [f"    on_{archive.cpu} do", *(f"      {line}" for line in source), "    end"]
+        lines.append("  end")
+    macos = [f"bin.install {ruby_string(homebrew.binary)}"]
+    macos += [f"{asset.destination}.install {ruby_string(asset.source)}" for asset in homebrew.assets]
+    # The Linux tar.<arch> holds usr/, which Homebrew enters, so its tree is the prefix.
+    linux = ['prefix.install Dir["*"]']
+    lines += ["", "  def install"]
+    if systems == ["linux"]:
+        lines += [f"    {line}" for line in linux]
+    elif systems == ["macos"]:
+        lines += [f"    {line}" for line in macos]
+    else:
+        lines += ["    if OS.linux?", *(f"      {line}" for line in linux), "    else"]
+        lines += [*(f"      {line}" for line in macos), "    end"]
     lines += ["  end", "end", ""]
     return "\n".join(lines)
 

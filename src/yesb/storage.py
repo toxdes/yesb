@@ -1,6 +1,7 @@
-"""S3-compatible object storage (Cloudflare R2 by default)."""
+"""S3-compatible object storage, such as Cloudflare R2 or AWS S3."""
 
 import os
+import sys
 import time
 import uuid
 
@@ -32,9 +33,8 @@ class Bucket:
         region = session.region_name or os.environ.get("AWS_REGION") or "auto"
         return cls(session.client("s3", region_name=region), bucket)
 
-    def upload_file(self, path, key, headers=None):
-        self.client.upload_file(str(path), self.name, key, ExtraArgs=dict(headers or {}))
-        print(f"  {key}")
+    def upload_file(self, path, key, headers=None, progress=None):
+        self.client.upload_file(str(path), self.name, key, ExtraArgs=dict(headers or {}), Callback=progress)
 
     def read_text_optional(self, key):
         """Return an object's text, or None when it does not exist."""
@@ -88,14 +88,12 @@ class Bucket:
             owner = self.client.get_object(Bucket=self.name, Key=key)["Body"].read().decode()
             if owner == token:
                 self.client.delete_object(Bucket=self.name, Key=key)
-                print(f"Released publish lock: {key}")
 
         for _attempt in range(2):
             try:
                 self.client.put_object(
                     Bucket=self.name, Key=key, Body=token.encode(), IfNoneMatch="*", ContentType="text/plain"
                 )
-                print(f"Acquired publish lock: {key}")
                 return release
             except Exception as error:
                 if _error_code(error) not in {"PreconditionFailed", "412"}:
@@ -105,7 +103,7 @@ class Bucket:
                 if age <= max_age:
                     raise RuntimeError(f"publish lock is held: {key} ({int(max_age - age)}s remaining)") from error
 
-            print(f"Taking over stale publish lock: {key}")
+            print(f"warning: taking over the stale publish lock {key} ({int(age)}s old)", file=sys.stderr)
             try:
                 self.client.put_object(
                     Bucket=self.name, Key=key, Body=token.encode(), IfMatch=head["ETag"], ContentType="text/plain"
@@ -114,6 +112,5 @@ class Bucket:
                 if _error_code(error) in {"PreconditionFailed", "412"}:
                     continue
                 raise
-            print(f"Acquired publish lock: {key}")
             return release
         raise RuntimeError(f"could not acquire publish lock: {key}")

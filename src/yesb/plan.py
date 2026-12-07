@@ -12,6 +12,7 @@ from pathlib import Path
 
 from yesb.github import GitHub
 from yesb.process import run
+from yesb.progress import Bar, size
 from yesb.storage import Bucket
 
 
@@ -155,33 +156,63 @@ def render(plan, *, verbose=False):
     return "\n".join(lines)
 
 
-def apply(plan, context):
+def _line(action):
+    return f"  {action.change.value} {action.label}"
+
+
+def _transfer(action, send):
+    """Run send(progress) under a live bar, then print the action with the file size."""
+    total = Path(action.path).stat().st_size
+    bar = Bar(_line(action), total)
+    try:
+        send(bar)
+    finally:
+        bar.clear()
+    print(f"{_line(action)}  {size(total)}", flush=True)
+
+
+def apply(plan, context, *, verbose=False):
+    """Apply plan, printing each action as it completes; return how many actions changed something."""
     if plan.blockers:
         raise RuntimeError(f"{plan.target}: plan is blocked: {'; '.join(plan.blockers)}")
     deletes = []
+    changed = 0
+
+    def flush_deletes():
+        context.bucket.delete([action.key for action in deletes])
+        for action in deletes:
+            print(_line(action), flush=True)
+        deletes.clear()
+
     for action in plan.actions:
         if action.change is Change.KEEP:
+            if verbose:
+                print(_line(action))
             continue
+        changed += 1
         if not isinstance(action, Delete) and deletes:
-            context.bucket.delete(deletes)
-            deletes = []
+            flush_deletes()
         match action:
             case Upload():
-                context.bucket.upload_file(action.path, action.key, action.headers)
+                _transfer(action, lambda bar: context.bucket.upload_file(action.path, action.key, action.headers, bar))
             case Delete():
-                deletes.append(action.key)
+                deletes.append(action)
+            case UploadAsset():
+                _transfer(action, lambda bar: context.releases.upload_asset(action.tag, action.path, bar))
             case GitPush():
+                print(_line(action), flush=True)
                 _push(action)
             case Command():
+                print(_line(action), flush=True)
                 run(list(action.argv))
             case CreateRelease():
                 context.releases.create_release(action.tag, action.commit)
-            case UploadAsset():
-                context.releases.upload_asset(action.tag, action.path)
+                print(_line(action), flush=True)
             case _:
                 raise TypeError(f"unknown plan action: {action!r}")
     if deletes:
-        context.bucket.delete(deletes)
+        flush_deletes()
+    return changed
 
 
 def _push(action):

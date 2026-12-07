@@ -151,7 +151,6 @@ image whose helper code differs from its own.
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (RPMs), `apt`, `rpm` |
 | `APK_PRIVATE_KEY_FILE` | `build` (apks), `apk` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` | `cache purge`, `cache ttl` |
 
 ## Agent skill
 

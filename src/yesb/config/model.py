@@ -246,31 +246,44 @@ _RELATION_OPERATORS = {"provides": "=", "conflicts": "(?:>=|<=|=|>|<)"}
 
 
 @dataclass(frozen=True)
-class Aur:
-    srcinfo_helper_image: str
-    maintainer: str | None
-    package_name: str
-    binary_package: str
-    git_package: str
-    source: Path | None
-    git: Path | None
-    binary: bool
+class AurPackage:
+    """[aur.source], [aur.git], or [aur.bin]. Only bin has no recipe: yesb generates it."""
+
+    kind: str
+    name: str
+    recipe: Path | None
     depends: tuple[str, ...]
     provides: tuple[str, ...] | None
     conflicts: tuple[str, ...] | None
 
-    def relationships(self, version, package_name):
+
+AUR_KINDS = ("source", "git", "bin")
+
+
+@dataclass(frozen=True)
+class Aur:
+    """canonical is the package name that -git and -bin stand in for."""
+
+    srcinfo_helper_image: str
+    maintainer: str | None
+    canonical: str
+    packages: tuple[AurPackage, ...]
+
+    def package(self, kind):
+        return next((package for package in self.packages if package.kind == kind), None)
+
+    def relationships(self, version, package):
         """Resolve provides and conflicts for one AUR package.
 
         Defaults point alternatives at the canonical package; the canonical
         package itself declares none.
         """
-        alternative = package_name != self.package_name
+        alternative = package.name != self.canonical
         defaults = {
-            "provides": (f"{self.package_name}={{version}}",) if alternative else (),
-            "conflicts": (self.package_name,) if alternative else (),
+            "provides": (f"{self.canonical}={{version}}",) if alternative else (),
+            "conflicts": (self.canonical,) if alternative else (),
         }
-        configured = {"provides": self.provides, "conflicts": self.conflicts}
+        configured = {"provides": package.provides, "conflicts": package.conflicts}
         resolved = {}
         for key, operator in _RELATION_OPERATORS.items():
             pattern = rf"([A-Za-z0-9@_+][A-Za-z0-9@_+.-]*)(?:{operator}[A-Za-z0-9+_.:~\-]+)?"
@@ -281,8 +294,8 @@ class Aur:
                 match = re.fullmatch(pattern, value)
                 if not match:
                     raise ValueError(f"{key}: invalid package relation: {template!r}")
-                if match.group(1) == package_name:
-                    raise ValueError(f"{key}: must not name the package itself: {package_name}")
+                if match.group(1) == package.name:
+                    raise ValueError(f"{key}: must not name the package itself: {package.name}")
                 values.append(value)
             resolved[key] = values
         return resolved
@@ -294,10 +307,21 @@ class HomebrewAsset:
     destination: str
 
 
+# [homebrew.archives] keys: (os, cpu). A universal macOS archive has no cpu.
+HOMEBREW_ARCHIVES = {
+    "macos": ("macos", None),
+    "macos_amd64": ("macos", "intel"),
+    "macos_arm64": ("macos", "arm"),
+    "linux_amd64": ("linux", "intel"),
+    "linux_arm64": ("linux", "arm"),
+}
+
+
 @dataclass(frozen=True)
 class HomebrewArchive:
     artifact: Artifact
-    architecture: str
+    os: str
+    cpu: str | None
 
 
 @dataclass(frozen=True)
@@ -348,7 +372,7 @@ class Config:
         """IDs some destination or recipe uses."""
         ids = set(self.direct.artifacts if self.direct else ())
         ids.update(self.github.artifacts if self.github else ())
-        if self.aur and self.aur.binary:
+        if self.aur and self.aur.package("bin"):
             ids.update(AUR_ARCHIVES)
         if self.homebrew:
             ids.update(archive.artifact.id for archive in self.homebrew.archives)

@@ -15,7 +15,7 @@ class GpgSigner:
         )
         fingerprints = [line.split(":")[9] for line in result.stdout.splitlines() if line.startswith("fpr:")]
         if not fingerprints:
-            raise RuntimeError("No private signing key matches GPG_KEY_ID")
+            raise RuntimeError("no private signing key matches GPG_KEY_ID")
         if sum(line.startswith("sec:") for line in result.stdout.splitlines()) != 1:
             raise RuntimeError("GPG_KEY_ID must select exactly one private key")
         self.fingerprint = fingerprints[0]
@@ -62,7 +62,7 @@ class GpgSigner:
                 fields = line.split()
                 if self.fingerprint in (fields[2], fields[-1]):
                     return
-        raise RuntimeError("Signature does not match the configured signing key")
+        raise RuntimeError("signature does not match the configured signing key")
 
 
 def signer_from_env(timestamp=None):

@@ -12,6 +12,19 @@ API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 
 
+class _Reader:
+    """A file that reports each chunk read to progress."""
+
+    def __init__(self, file, progress):
+        self.file, self.progress = file, progress
+
+    def read(self, count=-1):
+        chunk = self.file.read(count)
+        if self.progress and chunk:
+            self.progress(len(chunk))
+        return chunk
+
+
 class GitHub:
     """Releases of one repository, given as owner/name."""
 
@@ -23,10 +36,10 @@ class GitHub:
     def from_env(cls, repository):
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
         if not token:
-            raise RuntimeError("missing environment variable GH_TOKEN or GITHUB_TOKEN; set it or pass --env FILE")
+            raise RuntimeError("not set: GH_TOKEN or GITHUB_TOKEN (export one or pass --env FILE)")
         return cls(repository, token)
 
-    def _request(self, method, url, *, body=None, data=None, content_type="application/json", accept=None):
+    def _request(self, method, url, *, body=None, data=None, content_type="application/json", accept=None, length=None):
         """Return the response body, or None for 404 and 422 (a missing commit or ref)."""
         if body is not None:
             data = json.dumps(body).encode()
@@ -37,6 +50,8 @@ class GitHub:
         }
         if data is not None:
             headers["Content-Type"] = content_type
+        if length is not None:
+            headers["Content-Length"] = str(length)
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=300) as response:
@@ -85,14 +100,16 @@ class GitHub:
         if commit:
             body["target_commitish"] = commit
         self._json("POST", "/releases", body)
-        print(f"  release {tag}")
 
-    def upload_asset(self, tag, path):
+    def upload_asset(self, tag, path, progress=None):
         release = self._release(tag)
         if release is None:
             raise RuntimeError(f"GitHub {self.repository}: no release tagged {tag}")
         path = Path(path)
         query = urllib.parse.urlencode({"name": path.name})
         url = f"{UPLOADS}/repos/{self.repository}/releases/{release['id']}/assets?{query}"
-        self._request("POST", url, data=path.read_bytes(), content_type="application/octet-stream")
-        print(f"  {tag}/{path.name}")
+        with path.open("rb") as file:
+            self._request(
+                "POST", url, data=_Reader(file, progress), content_type="application/octet-stream",
+                length=path.stat().st_size,
+            )

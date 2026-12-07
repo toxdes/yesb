@@ -12,6 +12,7 @@ from yesb.config.model import (
     DEB_RELATIONS,
     DEB_SCRIPTS,
     HISTORY,
+    HOMEBREW_ARCHIVES,
     LINT_TOOLS,
     RPM_RELATIONS,
     RPM_SCRIPTS,
@@ -21,7 +22,9 @@ from yesb.config.model import (
     Arch,
     Artifact,
     AppImage,
+    AUR_KINDS,
     Aur,
+    AurPackage,
     Build,
     Config,
     Deb,
@@ -205,8 +208,8 @@ class _Parser:
                 return table.fail(name, "must be a safe object prefix")
         return value
 
-    def archs(self, table, name):
-        platforms = table.str_list(name, ("linux/amd64",))
+    def archs(self, table, name, default=("linux/amd64",)):
+        platforms = table.str_list(name, default)
         if platforms is _INVALID:
             return ()
         archs = []
@@ -263,8 +266,7 @@ class _Parser:
             return value.strip("\n")
         return value
 
-    def lint_overrides(self, table):
-        lint = table.table("lint")
+    def lint_overrides(self, lint):
         if lint is None:
             return ()
         overrides = []
@@ -302,15 +304,19 @@ class _Parser:
             return path
         return value
 
-    def package(self, table, project_id):
-        table = table or _Table({}, "package", self.problems)
-        for removed in ("binary", "assets", "deb", "rpm", "archive"):
-            if table.has(removed):
-                table.read.add(removed)
-                table.fail(removed, "removed: install files in the Dockerfile's last stage, at their installed paths")
-        appimage = table.table("appimage") or _Table({}, "package.appimage", self.problems)
+    def package(self, top, project_id):
+        """[appimage] and [lint]; [package] held both before."""
+        old = top.table("package")
+        if old is not None:
+            for key in old.data:
+                old.read.add(key)
+                if key in ("appimage", "lint"):
+                    old.fail(key, f"moved to [{key}]")
+                else:
+                    old.fail(key, "removed: install files in the Dockerfile's last stage, at their installed paths")
+        appimage = top.table("appimage") or _Table({}, "appimage", self.problems)
         package = Package(
-            lint_overrides=self.lint_overrides(table),
+            lint_overrides=self.lint_overrides(top.table("lint")),
             appimage=AppImage(
                 binary=self.package_path(appimage, "binary", f"/usr/bin/{project_id}"),
                 icon=self.package_path(appimage, "icon", None),
@@ -318,7 +324,6 @@ class _Parser:
             ),
         )
         appimage.close()
-        table.close()
         return package
 
     def relations(self, table, fields, grammar):
@@ -520,35 +525,62 @@ class _Parser:
         return hosting
 
     def aur(self, table, project):
-        for old, new in (("source_pkgbuild", "source"), ("git_pkgbuild", "git")):
-            if table.has(old):
-                table.read.add(old)
-                table.fail(old, f"renamed to {new}")
+        moved = {
+            "source_pkgbuild": "[aur.source] recipe",
+            "git_pkgbuild": "[aur.git] recipe",
+            "package_name": "[aur.source] name",
+            "git_package": "[aur.git] name",
+            "binary_package": "[aur.bin] name",
+            "binary": "[aur.bin], an empty table",
+            "depends": "[aur.bin] depends",
+            "provides": "[aur.git] and [aur.bin] provides",
+            "conflicts": "[aur.git] and [aur.bin] conflicts",
+        }
+        for kind in ("source", "git"):
+            if isinstance(table.data.get(kind), str):
+                moved[kind] = f"[aur.{kind}] recipe"
+        for key, new in moved.items():
+            if table.has(key):
+                table.read.add(key)
+                table.fail(key, f"moved to {new}")
+        source = table.table("source") if isinstance(table.data.get("source"), dict) else None
+        canonical = project.id
+        if source is not None:
+            canonical = source.str("name", project.id, pattern=SAFE_IDENTIFIER)
+        packages = []
+        for kind in AUR_KINDS:
+            entry = source if kind == "source" else table.table(kind) if isinstance(table.data.get(kind), dict) else None
+            if entry is None:
+                continue
+            default_name = canonical if kind == "source" else f"{canonical}-{kind}"
+            packages.append(AurPackage(
+                kind=kind,
+                name=entry.str("name", default_name, pattern=SAFE_IDENTIFIER),
+                recipe=None if kind == "bin" else self.path(entry, "recipe", _REQUIRED, kind="file"),
+                depends=entry.str_list("depends") if kind == "bin" else (),
+                provides=entry.str_list("provides", None),
+                conflicts=entry.str_list("conflicts", None),
+            ))
+            entry.close()
+        if not packages and not any(key in moved for key in table.data):
+            table.fail("source", "add [aur.source], [aur.git], or [aur.bin]")
         aur = Aur(
             srcinfo_helper_image=self.helper_image(table, "srcinfo_helper_image", DEFAULT_IMAGES["aur"] or _REQUIRED),
             maintainer=table.str("maintainer", project.maintainer),
-            package_name=table.str("package_name", project.id, pattern=SAFE_IDENTIFIER),
-            binary_package=table.str("binary_package", f"{project.id}-bin", pattern=SAFE_IDENTIFIER),
-            git_package=table.str("git_package", f"{project.id}-git", pattern=SAFE_IDENTIFIER),
-            source=self.path(table, "source", None, kind="file"),
-            git=self.path(table, "git", None, kind="file"),
-            binary=table.bool("binary", False),
-            depends=table.str_list("depends"),
-            provides=table.str_list("provides", None),
-            conflicts=table.str_list("conflicts", None),
+            canonical=canonical,
+            packages=tuple(packages),
         )
-        names = (aur.binary_package, aur.git_package)
-        settled = all(isinstance(value, str) for value in (project.version, *names)) and _INVALID not in (
-            aur.provides,
-            aur.conflicts,
-        )
-        if settled:
-            for package_name in names:
+        names = [package.name for package in packages]
+        if len(set(names)) != len(names):
+            table.fail("source", f"package names must differ: {', '.join(names)}")
+        if isinstance(project.version, str) and isinstance(canonical, str):
+            for package in packages:
+                if _INVALID in (package.name, package.provides, package.conflicts):
+                    continue
                 try:
-                    aur.relationships(project.version, package_name)
+                    aur.relationships(project.version, package)
                 except ValueError as error:
-                    if f"aur.{error}" not in self.problems:
-                        self.problems.append(f"aur.{error}")
+                    self.problems.append(f"aur.{package.kind}.{error}")
         return aur
 
     def homebrew(self, table, project_id, artifacts):
@@ -568,19 +600,31 @@ class _Parser:
         archives = []
         entries = table.table("archives")
         if entries is None:
-            table.fail("archives", "required: { x86_64 = ID, arm64 = ID } or { universal = ID }")
+            table.fail("archives", "required: { macos_amd64 = ID, macos_arm64 = ID, linux_amd64 = ID, ... }")
         else:
-            for architecture in entries.data:
-                artifact_id = entries.str(architecture, _REQUIRED)
-                if architecture not in {"x86_64", "arm64", "universal"}:
-                    entries.fail(architecture, "must be x86_64, arm64, or universal")
+            renamed = {"x86_64": "macos_amd64", "arm64": "macos_arm64", "universal": "macos"}
+            for key in entries.data:
+                artifact_id = entries.str(key, _REQUIRED)
+                if key in renamed:
+                    entries.fail(key, f"renamed to {renamed[key]}")
+                elif key not in HOMEBREW_ARCHIVES:
+                    entries.fail(key, f"must be one of: {', '.join(HOMEBREW_ARCHIVES)}")
                 elif isinstance(artifact_id, str):
                     if artifact_id in artifacts:
-                        archives.append(HomebrewArchive(artifact=artifacts[artifact_id], architecture=architecture))
+                        os, cpu = HOMEBREW_ARCHIVES[key]
+                        archives.append(HomebrewArchive(artifact=artifacts[artifact_id], os=os, cpu=cpu))
                     else:
-                        entries.fail(architecture, f"unknown artifact ID {artifact_id!r}")
-            if sorted(entries.data) not in (["universal"], ["arm64", "x86_64"]):
-                table.fail("archives", "must provide x86_64 and arm64, or one universal archive")
+                        entries.fail(key, f"unknown artifact ID {artifact_id!r}")
+            keys = set(entries.data)
+            if keys & set(HOMEBREW_ARCHIVES) and not keys & set(renamed):
+                macos = sorted(key for key in keys if key.startswith("macos"))
+                linux = sorted(key for key in keys if key.startswith("linux"))
+                if macos not in ([], ["macos"], ["macos_amd64", "macos_arm64"]):
+                    table.fail("archives", "macOS needs macos_amd64 and macos_arm64, or one universal macos")
+                if linux not in ([], ["linux_amd64", "linux_arm64"]):
+                    table.fail("archives", "Linux needs linux_amd64 and linux_arm64")
+            elif not keys:
+                table.fail("archives", "must not be empty")
             entries.close()
         binary = self.relative(table, "binary", project_id)
         return Homebrew(
@@ -593,7 +637,7 @@ class _Parser:
             archives=tuple(archives),
         )
 
-    def docker(self, table):
+    def docker(self, table, build):
         image = table.str("image", _REQUIRED)
         if isinstance(image, str) and (
             not DOCKER_IMAGE.fullmatch(image) or "//" in image or ".." in image or ":" in image.rsplit("/", 1)[-1]
@@ -603,7 +647,7 @@ class _Parser:
             image=image,
             dockerfile=self.path(table, "dockerfile", "Dockerfile.runtime", kind="file"),
             context=self.path(table, "context", ".", kind="directory", allow_root=True),
-            archs=self.archs(table, "platforms"),
+            archs=self.archs(table, "platforms", tuple(arch.platform for arch in build.archs)),
             target=table.str("target", pattern=SAFE_IDENTIFIER),
             publish_latest=table.bool("publish_latest", False),
             args=table.scalars("args"),
@@ -630,8 +674,8 @@ def _check_references(problems, artifacts, destinations, downloads, aur, homebre
                     known = ", ".join(sorted(artifacts))
                     problems.append(f"{name}.artifacts: unknown ID {artifact_id!r}; known: {known}")
     needs = {}
-    if aur is not None and aur.binary is True:
-        needs["aur.binary"] = AUR_ARCHIVES
+    if aur is not None and aur.package("bin"):
+        needs["aur.bin"] = AUR_ARCHIVES
     if homebrew is not None:
         needs["homebrew.archives"] = tuple(archive.artifact.id for archive in homebrew.archives)
     for key, ids in needs.items():
@@ -696,7 +740,7 @@ def parse_config(data, root, path="release.toml"):
         return value
 
     build = section("build", parser.build) or parser.build(_Table({}, "build", problems))
-    package = parser.package(top.table("package"), project.id)
+    package = parser.package(top, project.id)
     deb = section("deb", parser.deb, project.id)
     rpm = section("rpm", parser.rpm, project.id)
     apk = section("apk", parser.apk, project)
@@ -713,7 +757,7 @@ def parse_config(data, root, path="release.toml"):
         downloads_table.close()
     aur = section("aur", parser.aur, project)
     homebrew = section("homebrew", parser.homebrew, project.id, artifacts)
-    docker = section("docker", parser.docker)
+    docker = section("docker", parser.docker, build)
     install = section("install", lambda table: True) or False
     top.close()
     _check_references(problems, artifacts, {"direct": direct, "github": github}, downloads, aur, homebrew)

@@ -43,7 +43,7 @@ class MemoryBucket:
         prefix = prefix.strip("/") + "/"
         return [key for key in self.objects if key.startswith(prefix) and (suffix is None or key.endswith(suffix))]
 
-    def upload_file(self, path, key, headers=None):
+    def upload_file(self, path, key, headers=None, progress=None):
         self.objects[key] = Path(path).read_bytes()
 
     def read_text_optional(self, key):
@@ -92,7 +92,7 @@ class MemoryReleases:
             self.tags[tag] = commit
         self.releases[tag] = {}
 
-    def upload_asset(self, tag, path):
+    def upload_asset(self, tag, path, progress=None):
         assets = self.releases[tag]
         if Path(path).name in assets:
             raise RuntimeError(f"{tag}/{Path(path).name} exists")

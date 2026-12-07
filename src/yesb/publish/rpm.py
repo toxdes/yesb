@@ -125,7 +125,6 @@ def stage(config, repo, existing_package_keys, existing_metadata, history=()):
         raise RuntimeError("rpm: add an [rpm] section")
     check_tools("docker")
     repo.mkdir()
-    print(f"Building RPM repository in {repo} ...")
     return prepare_repository(
         "rpm",
         config.rpm.helper_image,
