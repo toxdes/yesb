@@ -96,12 +96,39 @@ artifacts = ["deb.amd64", "tar.amd64"]
 from = "direct"                 # or "github"
 ```
 
-- `direct` uploads each ID and a `.sha256` file under `[hosting].release_prefix`.
+- `direct` uploads each ID and a `.sha256` file under `[hosting].release_prefix`,
+  then sets `<release_prefix>/<project.id>.latest` to the version.
 - `github` creates the release with GitHub-generated notes and uploads each ID
   and `SHA256SUMS`. A missing tag is created at the local `HEAD`, which must be
   pushed.
 - `[downloads].from` is where AUR and Homebrew recipes download from. It must
   publish every ID they use. `direct` needs `[hosting].public_base_url`.
+
+## Install script
+
+```toml
+[install]
+```
+
+`yesb build` writes `dist/install`, a POSIX `sh` installer. It tries, in order:
+
+| Method | Needs | Installs |
+|---|---|---|
+| `apt` | `[hosting.apt]`, `apt-get`, root, `sudo`, or `doas` | from the APT repo |
+| `rpm` | `[hosting.rpm]`, `dnf`, `yum`, or `zypper`, root, `sudo`, or `doas` | from the RPM repo |
+| `tar` | `tar.<arch>` in `[downloads].from` | `usr/` from the tarball to `/usr/local`, or `~/.local` |
+
+```sh
+install --version 1.2.3 --method tar --prefix ~/apps
+MYAPP_VERSION=1.2.3 install            # <PROJECT_ID>_VERSION; --version wins
+```
+
+The script prints each command it runs as root. On openSUSE, `[rpm].requires`
+must use names openSUSE also has.
+
+The tarball method reads the latest version from `<project.id>.latest`, or
+from GitHub's latest release, and checks the SHA-256. On macOS the script
+prints `brew install` when `[homebrew]` is set.
 
 ## Package contents
 

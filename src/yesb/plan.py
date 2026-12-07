@@ -28,10 +28,11 @@ class Upload:
     path: Path
     change: Change
     headers: Mapping[str, str] = field(default_factory=dict)
+    note: str = ""
 
     @property
     def label(self):
-        return self.key
+        return f"{self.key}  {self.note}" if self.note else self.key
 
 
 @dataclass(frozen=True)

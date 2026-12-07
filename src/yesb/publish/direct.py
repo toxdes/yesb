@@ -5,6 +5,7 @@ from yesb.plan import Change, Plan, Upload
 from yesb.storage import IMMUTABLE
 
 CHECKSUM_HEADERS = {"ContentType": "text/plain", "CacheControl": IMMUTABLE}
+LATEST_HEADERS = {"ContentType": "text/plain", "CacheControl": "no-cache"}
 
 
 def artifact_uploads(context, plan, prefix, paths):
@@ -31,6 +32,21 @@ def artifact_uploads(context, plan, prefix, paths):
         )
 
 
+def latest_upload(context, prefix):
+    """Point <prefix>/<project id>.latest at this version, after its files."""
+    key = f"{prefix}/{context.config.project.id}.latest"
+    version = context.config.project.version
+    path = context.workdir / "latest"
+    path.write_text(f"{version}\n")
+    published = context.bucket.read_text_optional(key)
+    if published is None:
+        return Upload(key, path, Change.ADD, LATEST_HEADERS, version)
+    old = published.strip()
+    if old == version:
+        return Upload(key, path, Change.KEEP, LATEST_HEADERS)
+    return Upload(key, path, Change.CHANGE, LATEST_HEADERS, f"{old} -> {version}")
+
+
 def lock_key(config):
     return f"{config.hosting.release_prefix}/.direct.lock"
 
@@ -40,5 +56,7 @@ def plan(context):
     if config.direct is None:
         raise RuntimeError("direct: add a [direct] section")
     result = Plan("direct")
-    artifact_uploads(context, result, config.hosting.release_prefix, config.output_paths(config.direct.artifacts))
+    prefix = config.hosting.release_prefix
+    artifact_uploads(context, result, prefix, config.output_paths(config.direct.artifacts))
+    result.actions.append(latest_upload(context, prefix))
     return result

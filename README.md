@@ -103,6 +103,23 @@ location /apt/pool/gh/ {
 }
 ```
 
+## Install script
+
+```toml
+[install]                              # yesb build writes dist/install
+```
+
+Serve `dist/install` from your site, then:
+
+```sh
+curl -fsSL https://myapp.example.com/install | sh
+curl -fsSL https://myapp.example.com/install | MYAPP_VERSION=1.2.3 sh
+```
+
+It uses the APT repo, then the RPM repo (dnf, yum, or zypper), then
+`tar.<arch>`. Tarballs install to `/usr/local`, or `~/.local` without root.
+Commands run as root are printed first.
+
 ## CI
 
 ```sh

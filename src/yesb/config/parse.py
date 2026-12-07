@@ -677,6 +677,7 @@ def parse_config(data, root, path="release.toml"):
     aur = section("aur", parser.aur, project)
     homebrew = section("homebrew", parser.homebrew, package, artifacts)
     docker = section("docker", parser.docker)
+    install = section("install", lambda table: True) or False
     top.close()
     _check_references(problems, artifacts, {"direct": direct, "github": github}, downloads, aur, homebrew)
     for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm")):
@@ -697,6 +698,13 @@ def parse_config(data, root, path="release.toml"):
                         problems.append(f"{key}: github.artifacts must include {', '.join(missing)}")
                 if hosting.public_base_url is None:
                     problems.append(f"{key}: github requires hosting.public_base_url to check the redirect")
+
+    if install:
+        tar = downloads and any(f"tar.{arch.deb}" in downloads.published for arch in build.archs)
+        if not (hosting.apt or hosting.rpm or tar):
+            problems.append("install: needs [hosting.apt], [hosting.rpm], or a tar.<arch> that [downloads].from publishes")
+        if (hosting.apt or hosting.rpm) and hosting.public_base_url is None:
+            problems.append("install: requires hosting.public_base_url for the apt and rpm repositories")
 
     if deb or rpm:
         for name in ("description", "maintainer", "license"):
@@ -720,4 +728,5 @@ def parse_config(data, root, path="release.toml"):
         aur=aur,
         homebrew=homebrew,
         docker=docker,
+        install=install,
     )

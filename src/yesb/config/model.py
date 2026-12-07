@@ -316,6 +316,7 @@ class Config:
     aur: Aur | None
     homebrew: Homebrew | None
     docker: Docker | None
+    install: bool
 
     def referenced(self):
         """IDs some destination or recipe uses."""

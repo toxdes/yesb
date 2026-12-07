@@ -43,9 +43,11 @@ class DirectTests(unittest.TestCase):
             [
                 (Change.ADD, "releases/example-1.2.3.zip"),
                 (Change.ADD, "releases/example-1.2.3.zip.sha256"),
+                (Change.ADD, "releases/example.latest"),
             ],
         )
         self.assertTrue(bucket.objects["releases/example-1.2.3.zip.sha256"].decode().endswith("  example-1.2.3.zip\n"))
+        self.assertEqual(bucket.objects["releases/example.latest"], b"1.2.3\n")
         self.assertFalse(second.changed)
         self.assertEqual(second.blockers, [])
 
@@ -67,6 +69,15 @@ class DirectTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "plan is blocked"):
             apply(plan, context(self, project.config(), bucket))
         self.assertEqual(bucket.objects["releases/example-1.2.3.zip"], b"original")
+
+    def test_an_older_version_shows_the_pointer_moving_back(self):
+        project = Project(self, ZIP, files={"dist/example-1.2.3.zip": "archive"})
+
+        plan = self.plan(project, MemoryBucket({"releases/example.latest": b"1.2.4\n"}))
+
+        self.assertEqual(plan.actions[-1].change, Change.CHANGE)
+        self.assertEqual(plan.actions[-1].label, "releases/example.latest  1.2.4 -> 1.2.3")
+        self.assertEqual(plan.actions[-1].headers["CacheControl"], "no-cache")
 
     def test_missing_artifact_fails_before_planning(self):
         project = Project(self, ZIP)

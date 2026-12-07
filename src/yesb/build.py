@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
+from yesb import install
 from yesb.config.model import DEB_RELATIONS
 from yesb.helpers.container import sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
@@ -307,6 +308,9 @@ def build(config):
         if config.aur and config.aur.git_pkgbuild:
             shutil.copy2(config.aur.git_pkgbuild, staging / config.aur.git_pkgbuild.name)
         write_checksums(staging, files)
+        if config.install:
+            (staging / "install").write_text(install.script(config))
+            (staging / "install").chmod(0o755)
         replace_output(staging, output_dir)
     finally:
         if staging.exists():

@@ -22,6 +22,8 @@
 - `yesb publish github`.
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.
 - `yesb ci init`.
+- `[install]`: `yesb build` writes `dist/install`, a `curl | sh` installer.
+- `yesb publish direct` writes `<release_prefix>/<project.id>.latest`.
 - `yesb lint`: lintian, rpmlint, namcap.
 - Reproducible debs, RPMs, and archives.
 - Directory assets, maintainer scripts, and more package relationships.
