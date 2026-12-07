@@ -71,7 +71,7 @@ yesb --env FILE publish TARGET...      # direct github apt rpm docker aur homebr
 3. Fix each key `yesb check` reports:
    - `[[release.artifacts]]` becomes `tar.<arch>` IDs or `[artifacts.<id>]`.
    - List uploads in `[direct].artifacts`.
-   - AUR `-bin` or Homebrew: add `[downloads] from = "direct"`.
+   - AUR `-bin` or Homebrew with both `[direct]` and `[github]`: add `[downloads] from = "direct"`.
 4. Use `COPY --from=yesb / /yesb/` and `RUN python3 /yesb/package.py`.
 5. Replace scripts:
 

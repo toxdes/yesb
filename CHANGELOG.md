@@ -30,6 +30,7 @@
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.
 - `yesb ci init`.
 - `[github].tag` defaults to `v{version}`.
+- `[downloads]` is optional when only one of `[direct]` and `[github]` exists.
 - APT and RPM repositories also publish the key as `pubkey.asc`, and RPM repositories publish `<origin>.repo`. `pubkey.gpg` stays. No action needed.
 - `yesb plan` blocks when projects sharing a repository use different `origin` or `label`.
 - `[install]`: `yesb build` writes `dist/install`, a `curl | sh` installer.

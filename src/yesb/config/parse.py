@@ -434,6 +434,12 @@ class _Parser:
         return GitHub(repository=repository, tag_template=template, tag=tag, artifacts=self.artifact_ids(table))
 
     def downloads(self, table, direct, github, hosting):
+        """[downloads] from; without the section, the only configured destination."""
+        if table is None:
+            configured = [name for name, section in (("direct", direct), ("github", github)) if section]
+            if len(configured) != 1 or (configured == ["direct"] and hosting.public_base_url is None):
+                return None
+            table = _Table({"from": configured[0]}, "downloads", self.problems)
         host = table.str("from", _REQUIRED)
         if isinstance(host, str) and host not in ("direct", "github"):
             return table.fail("from", "must be direct or github")
@@ -678,7 +684,10 @@ def parse_config(data, root, path="release.toml"):
     direct = section("direct", parser.direct)
     github = section("github", parser.github, project)
     hosting = parser.hosting(top.table("hosting"), project)
-    downloads = section("downloads", parser.downloads, direct, github, hosting)
+    downloads_table = top.table("downloads")
+    downloads = parser.downloads(downloads_table, direct, github, hosting)
+    if downloads_table is not None:
+        downloads_table.close()
     aur = section("aur", parser.aur, project)
     homebrew = section("homebrew", parser.homebrew, package, artifacts)
     docker = section("docker", parser.docker)

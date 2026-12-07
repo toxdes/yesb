@@ -93,7 +93,7 @@ tag = "v{version}"              # default; {version} is the only placeholder
 artifacts = ["deb.amd64", "tar.amd64"]
 
 [downloads]
-from = "direct"                 # or "github"
+from = "direct"                 # or "github"; needed only when both exist
 ```
 
 - `direct` uploads each ID and a `.sha256` file under `[hosting].release_prefix`,
@@ -101,8 +101,10 @@ from = "direct"                 # or "github"
 - `github` creates the release with GitHub-generated notes and uploads each ID
   and `SHA256SUMS`. A missing tag is created at the local `HEAD`, which must be
   pushed.
-- `[downloads].from` is where AUR and Homebrew recipes download from. It must
-  publish every ID they use. `direct` needs `[hosting].public_base_url`.
+- `[downloads].from` is where AUR and Homebrew recipes and the install script
+  download from. It must publish every ID they use. `direct` needs
+  `[hosting].public_base_url`. Without `[downloads]`, it is the only one of
+  `[direct]` and `[github]` that exists.
 
 ## Install script
 

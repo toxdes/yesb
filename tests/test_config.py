@@ -187,6 +187,16 @@ reason = "y"
         problems = self.problems(aur + both + downloads + '\n[direct]\nartifacts = ["tar.amd64"]\n')
         self.assertEqual(problems, ["aur.binary: [downloads] from = direct does not publish tar.arm64"])
 
+    def test_downloads_come_from_the_only_destination(self):
+        hosting = '\n[hosting]\npublic_base_url = "https://example.com"\n'
+        direct = '\n[direct]\nartifacts = ["tar.amd64"]\n'
+        github = '\n[github]\nrepository = "o/r"\nartifacts = ["tar.amd64"]\n'
+
+        self.assertEqual(Project(self, direct + hosting).config().downloads.host, "direct")
+        self.assertEqual(Project(self, github).config().downloads.host, "github")
+        self.assertIsNone(Project(self, direct + github + hosting).config().downloads)
+        self.assertIsNone(Project(self, direct).config().downloads)
+
     def test_github_release_defaults_repository_from_project(self):
         toml = (
             'repository = "https://github.com/Owner/my.app.git"\n'
