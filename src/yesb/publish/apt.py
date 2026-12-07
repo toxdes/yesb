@@ -5,6 +5,7 @@ import os
 import subprocess
 from pathlib import PurePosixPath
 
+from yesb.config.model import package_version, release_version
 from yesb.helpers.container import prepare_repository
 from yesb.paths import confined_path
 from yesb.plan import Delete, Plan, tree_uploads
@@ -102,7 +103,7 @@ def history_stanzas(context, layout, index, existing):
     mode = context.config.hosting.apt.history
     kept = []
     for (package, _, version), stanza in parse_packages(index).items():
-        if package != layout.package_name or version == layout.version:
+        if package != layout.package_name or version == package_version(layout.version):
             continue
         filename = stanza_fields(stanza)["Filename"]
         if filename.startswith(f"{ARCHIVE}/"):
@@ -114,7 +115,7 @@ def history_stanzas(context, layout, index, existing):
         else:
             name = PurePosixPath(filename).name
             if archived(context, version, name, stanza_fields(stanza)["SHA256"]):
-                tag = context.config.github.tag_for(version)
+                tag = context.config.github.tag_for(release_version(version))
                 kept.append(stanza.replace(f"Filename: {filename}", f"Filename: {ARCHIVE}/{tag}/{name}"))
     return "\n\n".join(kept)
 

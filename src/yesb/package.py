@@ -113,7 +113,7 @@ def build_deb(spec, arch, pkg):
     (pkg / "DEBIAN").mkdir()
     fields = [
         f"Package: {deb['package_name']}",
-        f"Version: {spec['version']}",
+        f"Version: {spec['package_version']}",
         f"Architecture: {arch['deb']}",
         f"Maintainer: {spec['maintainer']}",
         f"Section: {deb['section']}",
@@ -168,7 +168,7 @@ def build_rpm(spec, arch, topdir):
     relations = "\n".join(f"{tag}: {value}" for tag, values in rpm["relations"].items() for value in values)
     newline = "\n"
     spec_text = f"""Name:           {rpm["package_name"]}
-Version:        {spec["version"]}
+Version:        {spec["package_version"]}
 Release:        {rpm["release"]}%{{?dist}}
 Summary:        {spec["description"]}
 License:        {spec["license"]}
@@ -197,7 +197,8 @@ cp -a {staged}/. %{{buildroot}}/
     )
     name = arch["files"]["rpm"]
     destination = OUT / name
-    shutil.copy2(topdir / "RPMS" / arch["rpm"] / name, destination)
+    built = f"{rpm['package_name']}-{spec['package_version']}-{rpm['release']}.{arch['rpm']}.rpm"
+    shutil.copy2(topdir / "RPMS" / arch["rpm"] / built, destination)
     print(f"  -> {destination}")
 
 

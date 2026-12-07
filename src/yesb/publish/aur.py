@@ -5,7 +5,7 @@ import shlex
 
 from yesb.checksum import compute_hashes
 from yesb.config import Arch
-from yesb.config.model import AUR_ARCHIVES
+from yesb.config.model import pacman_version, AUR_ARCHIVES
 from yesb.helpers.container import run_isolated
 from yesb.plan import Change, GitPush, Plan
 from yesb.process import check_tools, run
@@ -100,8 +100,9 @@ def recipe(config, kind):
     if kind == "source" and re.search(r"^\s*(?:function\s+)?pkgver\s*(?:\(\s*\))?\s*\{", pkgbuild, re.MULTILINE):
         raise RuntimeError(f"{template}: stable source recipes must not define pkgver()")
     pkgbuild, replacements = re.subn(
-        r"^\s*pkgver\s*=.*$", f"pkgver={config.project.version}", pkgbuild, count=1, flags=re.MULTILINE
+        r"^\s*pkgver\s*=.*$", f"pkgver={pacman_version(config.project.version)}", pkgbuild, count=1, flags=re.MULTILINE
     )
+    pkgbuild = re.sub(r"^\s*_version\s*=.*$", f"_version={config.project.version}", pkgbuild, count=1, flags=re.MULTILINE)
     if replacements != 1:
         raise RuntimeError(f"{template} must contain one static pkgver assignment")
     return pkgbuild
@@ -110,14 +111,14 @@ def recipe(config, kind):
 def binary_recipe(config, archives, maintainer):
     aur, project = config.aur, config.project
     package_name = aur.binary_package
-    relationships = aur.relationships(project.version, package_name)
+    relationships = aur.relationships(pacman_version(project.version), package_name)
     arrays = {key: " ".join(shlex.quote(value) for value in values) for key, values in relationships.items()}
     if aur.provides is None and package_name != aur.package_name:
         arrays["provides"] = f'"{aur.package_name}=${{pkgver}}"'
     return BIN_PKGBUILD_TEMPLATE.format(
         maintainer=maintainer,
         package_name=package_name,
-        version=project.version,
+        version=pacman_version(project.version),
         description=project.description or project.name,
         url=project.homepage or project.repository or "",
         license=project.license or "custom",
@@ -134,7 +135,7 @@ def binary_recipe(config, archives, maintainer):
 def package_update(context, package_name, pkgbuild):
     """Plan one AUR repository update: clone it, render .SRCINFO, compare."""
     config, aur = context.config, context.config.aur
-    version = config.project.version
+    version = pacman_version(config.project.version)
     checkout = context.workdir / package_name
     run(["git", "clone", "--quiet", "--", f"aur@{HOST}:{package_name}.git", str(checkout)])
     staged = context.workdir / f"{package_name}.staged"

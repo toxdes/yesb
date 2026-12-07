@@ -26,6 +26,21 @@ class Arch(enum.Enum):
         raise ValueError(platform)
 
 
+def package_version(version):
+    """The deb and rpm Version: 2.3.4-rc1 is 2.3.4~rc1, which sorts before 2.3.4."""
+    return version.replace("-", "~")
+
+
+def pacman_version(version):
+    """The AUR pkgver, which forbids "-": 2.3.4-rc1 is 2.3.4rc1, which sorts before 2.3.4."""
+    return version.replace("-", "")
+
+
+def release_version(version):
+    """The project version a deb or rpm Version came from."""
+    return version.replace("~", "-")
+
+
 @dataclass(frozen=True)
 class Project:
     id: str

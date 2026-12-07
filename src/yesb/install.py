@@ -36,6 +36,11 @@ die() {
     exit 1
 }
 
+# The deb and rpm spelling of VERSION: 2.3.4-rc1 is 2.3.4~rc1.
+package_version() {
+    echo "$VERSION" | tr '-' '~'
+}
+
 have() {
     command -v "$1" >/dev/null 2>&1
 }
@@ -96,7 +101,7 @@ EOF
         as_root chmod 0644 "/etc/apt/sources.list.d/$ORIGIN.sources"
     fi
     as_root env DEBIAN_FRONTEND=noninteractive apt-get update
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$APT_PACKAGE${VERSION:+=$VERSION}"
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$APT_PACKAGE${VERSION:+=$(package_version)}"
 }
 
 install_rpm() {
@@ -108,11 +113,11 @@ install_rpm() {
         add_rpm_repo "$repos"
     fi
     if have zypper; then
-        as_root zypper --non-interactive install "$RPM_PACKAGE${VERSION:+=$VERSION}"
+        as_root zypper --non-interactive install "$RPM_PACKAGE${VERSION:+=$(package_version)}"
     elif have dnf; then
-        as_root dnf install -y "$RPM_PACKAGE${VERSION:+-$VERSION}"
+        as_root dnf install -y "$RPM_PACKAGE${VERSION:+-$(package_version)}"
     else
-        as_root yum install -y "$RPM_PACKAGE${VERSION:+-$VERSION}"
+        as_root yum install -y "$RPM_PACKAGE${VERSION:+-$(package_version)}"
     fi
 }
 
@@ -216,7 +221,7 @@ main() {
     done
 
     case $VERSION in
-    *[!A-Za-z0-9+._~]*) die "invalid version: $VERSION" ;;
+    *[!A-Za-z0-9+._-]*) die "invalid version: $VERSION" ;;
     esac
 
     case $(uname -s) in

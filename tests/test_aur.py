@@ -97,6 +97,20 @@ class AurRecipeTests(unittest.TestCase):
             sourced(recipe(project.config(), "source"), "source"), ["git+https://example.com/example.git#tag=v1.2.3"]
         )
 
+    def test_a_pre_release_sets_pkgver_and_keeps_the_tag_in_version(self):
+        original = (
+            'pkgname=example\npkgver=0.1\n_version=0.1\n'
+            'source=("git+https://example.com/example.git#tag=v${_version}")\n'
+        )
+        project = Project(
+            self, AUR + 'source = "PKGBUILD.source"\n', version="2.0.0-rc1", files={"PKGBUILD.source": original}
+        )
+
+        pkgbuild = recipe(project.config(), "source")
+
+        self.assertIn("pkgver=2.0.0rc1\n", pkgbuild)
+        self.assertEqual(sourced(pkgbuild, "source"), ["git+https://example.com/example.git#tag=v2.0.0-rc1"])
+
     def test_stable_source_rejects_a_moving_version_function(self):
         project = Project(
             self,

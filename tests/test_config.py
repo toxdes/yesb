@@ -4,6 +4,7 @@ from support import Project
 
 from yesb import __version__
 from yesb.config import Arch, ConfigError
+from yesb.config.model import pacman_version, package_version, release_version
 from yesb.publish import TARGETS
 
 PACKAGES = """
@@ -27,6 +28,28 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError) as caught:
             Project(self, toml, **kwargs).config()
         return caught.exception.problems
+
+    def test_a_pre_release_keeps_its_name_in_files_and_sorts_first_in_packages(self):
+        config = Project(self, PACKAGES, version="2.3.4-rc1").config()
+        files = {artifact_id: artifact.file for artifact_id, artifact in config.artifacts.items()}
+
+        self.assertEqual(files["deb.arm64"], "example_2.3.4-rc1_arm64.deb")
+        self.assertEqual(files["rpm.arm64"], "example-2.3.4.rc1-2.aarch64.rpm")
+        self.assertEqual(files["tar.arm64"], "example_2.3.4-rc1_linux_arm64.tar.gz")
+        self.assertEqual(package_version("2.3.4-rc1"), "2.3.4~rc1")
+        self.assertEqual(pacman_version("2.3.4-beta.2"), "2.3.4beta.2")
+        self.assertEqual(release_version("2.3.4~rc1"), "2.3.4-rc1")
+
+    def test_versions_start_with_a_digit_and_have_one_lettered_pre_release(self):
+        for version, problem in {
+            "v2.3.4": "'v2.3.4': remove the v; [github].tag adds it",
+            "2.3.4-1": "'2.3.4-1': use digits, letters, '.', '+', and one pre-release suffix such as -rc1",
+            "2.3.4-rc-1": "'2.3.4-rc-1': use digits, letters, '.', '+', and one pre-release suffix such as -rc1",
+            "2.3.4~rc1": "'2.3.4~rc1': use digits, letters, '.', '+', and one pre-release suffix such as -rc1",
+        }.items():
+            self.assertEqual(self.problems("", version=version), [f"project.version_file: {problem}"])
+        for version in ("2025.12.12.1", "2.3.4-rc1", "1.0.0-beta.2", "1.0+git5"):
+            self.assertEqual(Project(self, "", version=version).config().project.version, version)
 
     def test_resolves_defaults_version_and_package_files(self):
         config = Project(self, PACKAGES).config()

@@ -10,7 +10,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from yesb import install
-from yesb.config.model import DEB_RELATIONS
+from yesb.config.model import DEB_RELATIONS, package_version
 from yesb.helpers.container import sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
 from yesb.signing import signer_from_env
@@ -100,7 +100,7 @@ def deb_description(project):
 def deb_changelog(project, package_name, timestamp):
     date = time.strftime("%a, %d %b %Y %H:%M:%S +0000", time.gmtime(timestamp))
     return (
-        f"{package_name} ({project.version}) unstable; urgency=medium\n\n"
+        f"{package_name} ({package_version(project.version)}) unstable; urgency=medium\n\n"
         f"  * Release {project.version}.\n\n"
         f" -- {project.maintainer}  {date}\n"
     )
@@ -120,7 +120,7 @@ def deb_copyright(project):
 
 def rpm_changelog(project, release, timestamp):
     date = time.strftime("%a %b %d %Y", time.gmtime(timestamp))
-    entry = f"* {date} {project.maintainer} - {project.version}-{release}\n- Release {project.version}.\n"
+    entry = f"* {date} {project.maintainer} - {package_version(project.version)}-{release}\n- Release {project.version}.\n"
     return entry.replace("%", "%%")
 
 
@@ -144,6 +144,7 @@ def package_spec(config):
     spec = {
         "id": project.id,
         "version": project.version,
+        "package_version": package_version(project.version),
         "binary": package.binary,
         "description": project.description,
         "long_description": project.long_description,

@@ -43,6 +43,7 @@ from yesb.paths import safe_object_path
 ARTIFACT_ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SAFE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9+_.-]*")
 SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._~]*")
+PROJECT_VERSION = re.compile(r"[0-9][A-Za-z0-9+._]*(?:-[A-Za-z][A-Za-z0-9.]*)?")
 PINNED_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*@sha256:[0-9a-f]{64}")
 DOCKER_IMAGE = re.compile(r"[a-z0-9](?:[a-z0-9._/-]*[a-z0-9])?")
 GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
@@ -228,8 +229,13 @@ class _Parser:
         version = _INVALID
         if isinstance(version_file, Path):
             version = version_file.read_text().strip()
-            if not SAFE_VERSION.fullmatch(version):
-                version = table.fail("version_file", f"unsupported version {version!r}")
+            if re.fullmatch(r"[vV][0-9].*", version):
+                version = table.fail("version_file", f"{version!r}: remove the v; [github].tag adds it")
+            elif not PROJECT_VERSION.fullmatch(version):
+                version = table.fail(
+                    "version_file",
+                    f"{version!r}: use digits, letters, '.', '+', and one pre-release suffix such as -rc1",
+                )
         return Project(
             id=project_id,
             name=table.str("name", project_id),
@@ -373,7 +379,7 @@ class _Parser:
             for arch in build.archs:
                 files = {
                     "deb": deb and f"{deb.package_name}_{version}_{arch.deb}.deb",
-                    "rpm": rpm and f"{rpm.package_name}-{version}-{rpm.release}.{arch.rpm}.rpm",
+                    "rpm": rpm and f"{rpm.package_name}-{version.replace('-', '.')}-{rpm.release}.{arch.rpm}.rpm",
                     "tar": f"{project.id}_{version}_linux_{arch.deb}.tar.gz",
                     "appimage": f"{project.id}-{version}-{arch.rpm}.AppImage",
                 }

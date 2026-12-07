@@ -5,6 +5,7 @@ import os
 import subprocess
 from pathlib import PurePosixPath
 
+from yesb.config.model import package_version, release_version
 from yesb.helpers.container import prepare_repository
 from yesb.helpers.rpm_integrity import RpmEnvelope
 from yesb.paths import confined_path
@@ -79,7 +80,7 @@ def history_locations(context, existing_metadata, existing):
         return []
     kept = []
     for package in primary_packages(existing_metadata):
-        if package["name"] != config.rpm.package_name or package["version"] == config.project.version:
+        if package["name"] != config.rpm.package_name or package["version"] == package_version(config.project.version):
             continue
         href = package["href"]
         if href.startswith(f"{ARCHIVE}/"):
@@ -88,8 +89,8 @@ def history_locations(context, existing_metadata, existing):
         elif mode == "direct":
             if f"{prefix}/{href}" in existing:
                 kept.append(href)
-        elif archived(context, package["version"], href, package["sha256"]):
-            moved = f"{ARCHIVE}/{config.github.tag_for(package['version'])}/{PurePosixPath(href).name}"
+        elif archived(context, release_version(package["version"]), href, package["sha256"]):
+            moved = f"{ARCHIVE}/{config.github.tag_for(release_version(package['version']))}/{PurePosixPath(href).name}"
             relocate(existing_metadata, href, moved)
             kept.append(moved)
     return sorted(kept)

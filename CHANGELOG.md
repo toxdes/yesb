@@ -23,6 +23,8 @@
 - `[hosting.aur]` is removed. Move `maintainer` to `[aur]`, or drop it when it equals `[project].maintainer`. Delete `host` and `ssh_user`.
 - `[aur]` `source_pkgbuild` is `source` and `git_pkgbuild` is `git`.
 - `R2_REGION` is `AWS_DEFAULT_REGION`. Storage also reads `AWS_PROFILE` and `~/.aws`, and `AWS_ENDPOINT_URL` is optional, so AWS S3 works without it.
+- Versions start with a digit. Remove a leading `v` from the version file. `[github].tag` adds it.
+- `~` is not allowed in versions. Write pre-releases as `2.3.4-rc1`.
 
 ### Added
 
@@ -30,6 +32,7 @@
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.
 - `yesb ci init`.
 - `[github].tag` defaults to `v{version}`.
+- Pre-releases such as `2.3.4-rc1` sort before `2.3.4` in apt, dnf, and pacman. AUR `source` recipes can pin `#tag=v${_version}`.
 - `[downloads]` is optional when only one of `[direct]` and `[github]` exists.
 - APT and RPM repositories also publish the key as `pubkey.asc`, and RPM repositories publish `<origin>.repo`. `pubkey.gpg` stays. No action needed.
 - `yesb plan` blocks when projects sharing a repository use different `origin` or `label`.

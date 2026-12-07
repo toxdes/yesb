@@ -31,6 +31,17 @@ Paragraphs that describe the package.
 Blank lines separate paragraphs."""
 ```
 
+- The version file holds a version that starts with a digit, such as
+  `2.3.4`, `2025.12.12.1`, or `2.3.4-rc1`. No leading `v`: `[github].tag` adds it.
+- A `-` starts a pre-release, which sorts before the release:
+
+  | Format | `2.3.4-rc1` becomes |
+|---|---|
+  | deb, rpm Version | `2.3.4~rc1` |
+| RPM file name | `myapp-2.3.4.rc1-1.x86_64.rpm` |
+  | AUR `pkgver` | `2.3.4rc1` |
+| other file names, tags | `2.3.4-rc1` |
+
 - `[deb]` and `[rpm]` require `description`, `maintainer`, and `license`.
 - Package and AUR metadata use `homepage`, else `repository`.
 - Without `long_description`, debs have only the synopsis and RPMs repeat it.
@@ -330,7 +341,9 @@ The `source` recipe must:
 - have no `pkgver()` function
 - use `package_name`
 
-yesb sets its `pkgver` for each release.
+yesb sets its `pkgver` for each release. For pre-releases, set `_version=` in
+the recipe and pin `#tag=v${_version}`. yesb sets `_version` to the version
+with its `-`.
 
 `myapp-bin` and `myapp-git` must provide and conflict with `myapp`. A
 generated recipe has:
