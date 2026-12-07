@@ -5,12 +5,12 @@ import hashlib
 from pathlib import Path
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
-ENTRY_POINTS = ("yesb.helpers.runner", "yesb.helpers.rpm_sign_adapter")
+ENTRY_POINTS = ("yesb.helpers.runner", "yesb.helpers.rpm_sign_adapter", "yesb.package")
 
 # Filled when the images are pushed for a release. None means the key is required.
 DEFAULT_IMAGES = {"deb": None, "rpm": None, "aur": None}
 # code_hash() of the code the default deb and rpm images run.
-DEFAULT_CODE = "61399be58470af6744c8f94bdefff46ec695a66c63122e29f980381fd5748716"
+DEFAULT_CODE = "5a7f67f3a591ff2067104991ed402ea2646a6d150e6f26b73bdfa8bdc8abb010"
 
 
 def module_path(module):

@@ -64,19 +64,6 @@ class Build:
     args: Mapping[str, str]
 
 
-ASSET_FORMATS = ("deb", "rpm", "tar")
-
-
-@dataclass(frozen=True)
-class Asset:
-    """A file, or a directory copied file by file, installed at dest in the listed formats."""
-
-    source: PurePosixPath
-    dest: PurePosixPath
-    mode: int
-    formats: frozenset[str]
-
-
 LINT_TOOLS = ("lintian", "rpmlint", "namcap")
 
 
@@ -90,15 +77,18 @@ class LintOverride:
 
 
 @dataclass(frozen=True)
-class Package:
-    binary: str
-    assets: tuple[Asset, ...]
-    lint_overrides: tuple[LintOverride, ...]
-    appimage_icon: PurePosixPath | None
-    appimage_desktop: PurePosixPath | None
+class AppImage:
+    """Installed paths the AppImage runs and shows."""
 
-    def assets_for(self, format):
-        return tuple(asset for asset in self.assets if format in asset.formats)
+    binary: PurePosixPath
+    icon: PurePosixPath | None
+    desktop: PurePosixPath | None
+
+
+@dataclass(frozen=True)
+class Package:
+    lint_overrides: tuple[LintOverride, ...]
+    appimage: AppImage
 
 
 # release.toml relationship keys and the deb control fields or RPM tags they set.
@@ -130,7 +120,7 @@ class Deb:
     scripts: Mapping[str, Path]
     section: str
     priority: str
-    helper_image: str | None
+    helper_image: str
 
 
 @dataclass(frozen=True)
@@ -139,7 +129,7 @@ class Rpm:
     release: str
     relations: Mapping[str, tuple[str, ...]]
     scripts: Mapping[str, Path]
-    helper_image: str | None
+    helper_image: str
 
 
 BUILT_FORMATS = ("deb", "rpm", "tar", "appimage")

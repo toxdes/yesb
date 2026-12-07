@@ -6,6 +6,10 @@ from pathlib import Path
 
 from yesb import __version__
 from yesb.config import load_config
+from yesb.helpers import images
+
+# Test as a release does, with default deb and rpm helper images.
+images.DEFAULT_IMAGES.update(deb="example/apt@sha256:" + "d" * 64, rpm="example/rpm@sha256:" + "e" * 64)
 
 
 class Project:

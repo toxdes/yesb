@@ -56,12 +56,21 @@ def require_helper_code(image):
         )
 
 
-def run_isolated(image, command, inputs, scratch="64m"):
+def build_package(image, format, arch, spec, tree, output):
+    """Write the format's package for arch from tree into output, with yesb.package in image."""
+    require_helper_code(image)
+    command = ["python3", "-m", "yesb.package", format, arch, "/input/spec.json", "/input/tree", "/output"]
+    result = run_isolated(image, command, {spec: "/input/spec.json", tree: "/input/tree"}, "4g", {output: "/output"})
+    if result.returncode != 0:
+        raise RuntimeError(f"{format} packaging for {arch} failed:\n{result.stderr.strip()}")
+
+
+def run_isolated(image, command, inputs, scratch="64m", outputs=None):
     """Run command in image as the host user, without network or capabilities.
 
-    inputs maps host paths to read-only container paths. /tmp and /work are
-    writable scratch of at most scratch each. Returns the completed process;
-    output is captured.
+    inputs maps host paths to read-only container paths, and outputs to
+    writable ones. /tmp and /work are writable scratch of at most scratch
+    each. Returns the completed process; output is captured.
     """
     uid, gid = host_identity()
     docker = [
@@ -81,6 +90,8 @@ def run_isolated(image, command, inputs, scratch="64m"):
     ]
     for source, target in inputs.items():
         docker += ["--mount", bind_mount(source, target, True)]
+    for source, target in (outputs or {}).items():
+        docker += ["--mount", bind_mount(source, target)]
     docker += ["--workdir", "/work", "--env", "HOME=/tmp", "--entrypoint", command[0], image, *command[1:]]
     print("  $ " + " ".join(str(part) for part in docker))
     return subprocess.run(docker, capture_output=True, text=True, check=False)

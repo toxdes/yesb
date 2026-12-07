@@ -1,9 +1,10 @@
-"""Write the .deb, .rpm, .tar.gz, and AppImage packages listed for one architecture.
+"""Write deb, rpm, and tar packages from a tree of files laid out as installed.
 
-Runs inside the project's packaging stage with only the Python standard
-library. Reads package-spec.json, written by `yesb build`, from this file's
-directory; reads TARGETARCH from the environment; reads the binary and assets
-below PACKAGE_ROOT (default /build); writes to OUTPUT_DIR (default /output).
+`yesb build` runs deb and rpm in the helper images and tar on the host:
+
+    python3 -m yesb.package FORMAT ARCH SPEC TREE OUTPUT
+
+Uses only the standard library.
 """
 
 import gzip
@@ -12,85 +13,95 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
-ROOT = Path(os.environ.get("PACKAGE_ROOT", "/build"))
-OUT = Path(os.environ.get("OUTPUT_DIR", "/output"))
-SPEC = Path(__file__).with_name("package-spec.json")
-
-
-def source(relative):
-    path = ROOT / relative
-    if not path.is_file():
-        raise SystemExit(f"package.py: not found: {path}")
-    return path
-
-
-def install_file(path, target, mode):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, target)
-    target.chmod(mode)
-
-
-def install_binary(root, spec):
-    install_file(source(spec["binary"]), root / "usr/bin" / spec["binary"], 0o755)
-
-
-def install_assets(root, assets):
-    """Install assets below root; return the directories that directory assets own."""
-    owned = []
-    for asset in assets:
-        path = ROOT / asset["source"]
-        destination = root / asset["dest"].lstrip("/")
-        if not path.is_dir():
-            install_file(source(asset["source"]), destination, asset["mode"])
-            continue
-        destination.mkdir(parents=True, exist_ok=True)
-        owned.append(destination)
-        for child in sorted(path.rglob("*")):
-            target = destination / child.relative_to(path)
-            if child.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                owned.append(target)
-            else:
-                install_file(child, target, asset["mode"])
-    return owned
-
 
 def compress_manuals(root):
-    """Gzip man and info pages in place, without names or timestamps."""
+    """Gzip man and info pages in place, without names or timestamps; links follow their targets."""
     for directory in ("usr/share/man", "usr/share/info"):
         for path in sorted((root / directory).rglob("*")):
-            if path.is_file() and path.suffix != ".gz":
-                path.with_name(path.name + ".gz").write_bytes(gzip.compress(path.read_bytes(), 9, mtime=0))
+            if path.suffix == ".gz":
+                continue
+            compressed = path.with_name(path.name + ".gz")
+            if path.is_symlink():
+                compressed.symlink_to(os.readlink(path) + ".gz")
+                path.unlink()
+            elif path.is_file():
+                compressed.write_bytes(gzip.compress(path.read_bytes(), 9, mtime=0))
                 path.unlink()
 
 
-def stage(root, spec, assets):
-    """Install the binary and assets below root; return the directories that directory assets own."""
-    install_binary(root, spec)
-    owned = install_assets(root, assets)
+def stage(tree, root):
+    shutil.copytree(tree, root, symlinks=True)
     compress_manuals(root)
-    return owned
 
 
-def normalize(root, spec):
+def normalize(root, epoch):
     """Give every path below root the release time, and directories mode 0755, for reproducible packages."""
-    epoch = spec["source_date_epoch"]
     for path in [root, *root.rglob("*")]:
         if path.is_dir() and not path.is_symlink():
             path.chmod(0o755)
         os.utime(path, (epoch, epoch), follow_symlinks=False)
 
 
-def package_files(root):
-    """Absolute package paths of the regular files below root."""
-    return sorted("/" + str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
+def entries(root):
+    """Absolute package paths of the files and links below root."""
+    return sorted("/" + str(path.relative_to(root)) for path in root.rglob("*") if path.is_symlink() or path.is_file())
 
 
-def is_config(path):
-    return path.startswith("/etc/")
+def regular_files(root):
+    return [path for path in entries(root) if not (root / path.lstrip("/")).is_symlink()]
+
+
+def build_deb(spec, arch, tree, workdir, output):
+    deb, epoch = spec["deb"], spec["source_date_epoch"]
+    pkg = workdir / "deb"
+    stage(tree, pkg)
+    # Debian keeps the license in the copyright file, not /usr/share/licenses.
+    licenses = pkg / "usr/share/licenses"
+    if licenses.exists():
+        shutil.rmtree(licenses)
+        for parent in (licenses.parent, licenses.parent.parent):
+            if not any(parent.iterdir()):
+                parent.rmdir()
+    doc = pkg / "usr/share/doc" / deb["package_name"]
+    doc.mkdir(parents=True, exist_ok=True)
+    (doc / "copyright").write_text(deb["copyright"])
+    (doc / "changelog.gz").write_bytes(gzip.compress(deb["changelog"].encode(), 9, mtime=0))
+    control = pkg / "DEBIAN"
+    control.mkdir()
+    fields = [
+        f"Package: {deb['package_name']}",
+        f"Version: {spec['package_version']}",
+        f"Architecture: {arch['deb']}",
+        f"Maintainer: {spec['maintainer']}",
+        f"Section: {deb['section']}",
+        f"Priority: {deb['priority']}",
+    ]
+    fields += [f"{field}: {', '.join(values)}" for field, values in deb["relations"].items()]
+    fields += [f"Description: {deb['description']}", ""]
+    (control / "control").write_text("\n".join(fields))
+    files = [path for path in regular_files(pkg) if not path.startswith("/DEBIAN/")]
+    md5sums = [f"{hashlib.md5((pkg / path.lstrip('/')).read_bytes()).hexdigest()}  {path.lstrip('/')}\n" for path in files]
+    (control / "md5sums").write_text("".join(md5sums))
+    conffiles = [path for path in files if path.startswith("/etc/")]
+    if conffiles:
+        (control / "conffiles").write_text("".join(f"{path}\n" for path in conffiles))
+    for name, text in deb["scripts"].items():
+        script = control / name
+        script.write_text(text)
+        script.chmod(0o755)
+    normalize(pkg, epoch)
+    destination = output / arch["files"]["deb"]
+    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(pkg), str(destination)], check=True)
+
+
+def rpm_path(path):
+    """Quote a path for %files; '%' would start a macro."""
+    return '"' + path.replace("%", "%%") + '"'
 
 
 def rpm_file(path):
@@ -102,47 +113,15 @@ def rpm_file(path):
     return rpm_path(path)
 
 
-def build_deb(spec, arch, pkg):
-    deb = spec["deb"]
-    stage(pkg, spec, deb["assets"])
-    doc = pkg / "usr/share/doc" / deb["package_name"]
-    doc.mkdir(parents=True, exist_ok=True)
-    (doc / "copyright").write_text(deb["copyright"])
-    (doc / "changelog.gz").write_bytes(gzip.compress(deb["changelog"].encode(), 9, mtime=0))
-    conffiles = [path for path in package_files(pkg) if is_config(path)]
-    (pkg / "DEBIAN").mkdir()
-    fields = [
-        f"Package: {deb['package_name']}",
-        f"Version: {spec['package_version']}",
-        f"Architecture: {arch['deb']}",
-        f"Maintainer: {spec['maintainer']}",
-        f"Section: {deb['section']}",
-        f"Priority: {deb['priority']}",
-    ]
-    fields += [f"{field}: {', '.join(values)}" for field, values in deb["relations"].items()]
-    fields += [f"Description: {deb['description']}", ""]
-    (pkg / "DEBIAN/control").write_text("\n".join(fields))
-    md5sums = [
-        f"{hashlib.md5((pkg / path.lstrip('/')).read_bytes()).hexdigest()}  {path.lstrip('/')}\n"
-        for path in package_files(pkg)
-        if not path.startswith("/DEBIAN/")
-    ]
-    (pkg / "DEBIAN/md5sums").write_text("".join(md5sums))
-    if conffiles:
-        (pkg / "DEBIAN/conffiles").write_text("".join(f"{path}\n" for path in conffiles))
-    for name, text in deb["scripts"].items():
-        script = pkg / "DEBIAN" / name
-        script.write_text(text)
-        script.chmod(0o755)
-    normalize(pkg, spec)
-    destination = OUT / arch["files"]["deb"]
-    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(pkg), str(destination)], check=True)
-    print(f"  -> {destination}")
-
-
-def rpm_path(path):
-    """Quote a path for %files; '%' would start a macro."""
-    return '"' + path.replace("%", "%%") + '"'
+def owned_directories(root, names):
+    """Directories the package owns: those named after it, such as /usr/share/myapp, and empty ones."""
+    owned = []
+    for path in sorted(root.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            relative = path.relative_to(root)
+            if names & set(relative.parts) or not any(path.iterdir()):
+                owned.append("/" + str(relative))
+    return owned
 
 
 REPRODUCIBLE_RPM = [
@@ -152,19 +131,22 @@ REPRODUCIBLE_RPM = [
         "_buildhost reproducible",
         "use_source_date_epoch_as_buildtime 1",
         "clamp_mtime_to_source_date_epoch 1",
+        # Package the tree as given: no stripping, shebang rewriting, or debug packages.
+        "__os_install_post %{nil}",
+        "debug_package %{nil}",
     )
 ]
 
 
-def build_rpm(spec, arch, topdir):
+def build_rpm(spec, arch, tree, workdir, output):
     rpm = spec["rpm"]
-    for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS", "STAGE"):
-        (topdir / directory).mkdir()
-    staged = topdir / "STAGE"
-    owned = stage(staged, spec, rpm["assets"])
-    normalize(staged, spec)
-    files = [f"%dir {rpm_path('/' + str(path.relative_to(staged)))}" for path in owned]
-    files += [rpm_file(path) for path in package_files(staged)]
+    for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+        (workdir / directory).mkdir()
+    staged = workdir / "STAGE"
+    stage(tree, staged)
+    normalize(staged, spec["source_date_epoch"])
+    files = [f"%dir {rpm_path(path)}" for path in owned_directories(staged, {rpm["package_name"], spec["id"]})]
+    files += [rpm_file(path) for path in entries(staged)]
     relations = "\n".join(f"{tag}: {value}" for tag, values in rpm["relations"].items() for value in values)
     newline = "\n"
     spec_text = f"""Name:           {rpm["package_name"]}
@@ -173,7 +155,6 @@ Release:        {rpm["release"]}%{{?dist}}
 Summary:        {spec["description"]}
 License:        {spec["license"]}
 {f"URL:            {rpm['url']}" if rpm["url"] else ""}
-BuildArch:      {arch["rpm"]}
 {relations}
 
 %description
@@ -183,126 +164,57 @@ BuildArch:      {arch["rpm"]}
 cp -a {staged}/. %{{buildroot}}/
 
 %files
+%defattr(-,root,root,-)
 {newline.join(files)}
 
 {rpm["scriptlets"]}
 
 %changelog
 {rpm["changelog"]}"""
-    spec_path = topdir / "SPECS" / f"{rpm['package_name']}.spec"
+    spec_path = workdir / "SPECS" / f"{rpm['package_name']}.spec"
     spec_path.write_text(spec_text)
+    defines = ["--define", f"_topdir {workdir}", "--define", f"_tmppath {workdir}"]
     subprocess.run(
-        ["rpmbuild", "-bb", *REPRODUCIBLE_RPM, "--define", f"_topdir {topdir}", str(spec_path)],
+        ["rpmbuild", "-bb", "--target", arch["rpm"], *REPRODUCIBLE_RPM, *defines, str(spec_path)],
         check=True,
+        stdout=sys.stderr,
     )
-    name = arch["files"]["rpm"]
-    destination = OUT / name
     built = f"{rpm['package_name']}-{spec['package_version']}-{rpm['release']}.{arch['rpm']}.rpm"
-    shutil.copy2(topdir / "RPMS" / arch["rpm"] / built, destination)
-    print(f"  -> {destination}")
+    shutil.copy2(workdir / "RPMS" / arch["rpm"] / built, output / arch["files"]["rpm"])
 
 
-def build_tar(spec, arch, pkg):
-    stage(pkg, spec, spec["tar"]["assets"])
-    normalize(pkg, spec)
-    destination = OUT / arch["files"]["tar"]
-    ownership = ["--owner=0", "--group=0", "--numeric-owner"]
-    archive = ["--format=gnu", "--sort=name", "--use-compress-program=gzip -9n", "-cf", str(destination)]
-    subprocess.run(["tar", *ownership, *archive, "-C", str(pkg), "."], check=True)
-    print(f"  -> {destination}")
+def build_tar(spec, arch, tree, workdir, output):
+    epoch = spec["source_date_epoch"]
+    root = workdir / "tar"
+    stage(tree, root)
+    normalize(root, epoch)
+    destination = output / arch["files"]["tar"]
+    with destination.open("wb") as file, gzip.GzipFile("", "wb", 9, file, mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as archive:
+            for path in [root, *sorted(root.rglob("*"))]:
+                name = "./" + str(path.relative_to(root)) if path != root else "."
+                info = archive.gettarinfo(path, name)
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                info.mtime = epoch
+                if info.isreg():
+                    with path.open("rb") as content:
+                        archive.addfile(info, content)
+                else:
+                    archive.addfile(info)
 
 
-# Libraries every desktop Linux system provides; bundling them breaks the host.
-SYSTEM_LIBRARIES = (
-    "ld-linux",
-    "libc.so",
-    "libm.so",
-    "libpthread",
-    "libdl.so",
-    "libstdc++.so",
-    "libgcc_s.so",
-    "libresolv.so",
-    "librt.so",
-    "libutil.so",
-    "libnss_",
-    "libnsl",
-)
-
-APPRUN = """#!/bin/bash
-APPDIR="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="${{APPDIR}}/usr/lib:${{LD_LIBRARY_PATH}}"
-export GSETTINGS_SCHEMA_DIR="${{APPDIR}}/usr/share/glib-2.0/schemas"
-if [ -n "$WAYLAND_DISPLAY" ]; then
-    export GDK_BACKEND=wayland
-else
-    export GDK_BACKEND=x11
-fi
-exec "${{APPDIR}}/usr/bin/{binary}" "$@"
-"""
+BUILDERS = {"deb": build_deb, "rpm": build_rpm, "tar": build_tar}
 
 
-def build_appimage(spec, arch, staging):
-    appimage = spec["appimage"]
-    runtime = Path("/usr/local/share/appimage-runtime")
-    if not runtime.exists():
-        raise SystemExit("package.py: AppImage requested but /usr/local/share/appimage-runtime is missing")
-
-    appdir = staging / "AppDir"
-    schemas_dir = appdir / "usr/share/glib-2.0/schemas"
-    for directory in ("usr/lib", "usr/share/glib-2.0/schemas"):
-        (appdir / directory).mkdir(parents=True, exist_ok=True)
-    install_binary(appdir, spec)
-    if appimage["icon"]:
-        icon = source(appimage["icon"])
-        shutil.copy2(icon, appdir / icon.name)
-        shutil.copy2(icon, appdir / ".DirIcon")
-    if appimage["desktop"]:
-        desktop = source(appimage["desktop"])
-        shutil.copy2(desktop, appdir / desktop.name)
-
-    linked = subprocess.run(["ldd", str(source(spec["binary"]))], capture_output=True, text=True, check=True)
-    for line in linked.stdout.splitlines():
-        parts = line.split()
-        if "=>" not in parts:
-            continue
-        library = Path(parts[parts.index("=>") + 1])
-        if library.is_absolute() and library.exists() and not library.name.startswith(SYSTEM_LIBRARIES):
-            shutil.copy2(library, appdir / "usr/lib")
-
-    schemas = Path("/usr/share/glib-2.0/schemas")
-    if schemas.exists():
-        for schema in schemas.glob("org.gtk*"):
-            shutil.copy2(schema, schemas_dir)
-        if (schemas / "gschemas.compiled").exists():
-            shutil.copy2(schemas / "gschemas.compiled", schemas_dir)
-    subprocess.run(["glib-compile-schemas", str(schemas_dir)], check=False)
-
-    apprun = appdir / "AppRun"
-    apprun.write_text(APPRUN.format(binary=spec["binary"]))
-    apprun.chmod(0o755)
-
-    squashed = staging / f"{spec['id']}.squashfs"
-    subprocess.run(["mksquashfs", str(appdir), str(squashed), "-noappend"], check=True)
-    destination = OUT / arch["files"]["appimage"]
-    with destination.open("wb") as output:
-        output.write(runtime.read_bytes())
-        output.write(squashed.read_bytes())
-    destination.chmod(0o755)
-    print(f"  -> {destination}")
-
-
-def main():
-    spec = json.loads(SPEC.read_text())
-    os.environ["SOURCE_DATE_EPOCH"] = str(spec["source_date_epoch"])
-    target = os.environ.get("TARGETARCH", "amd64")
-    arch = spec["archs"].get(target, {"files": {}})
-    OUT.mkdir(parents=True, exist_ok=True)
-    builders = {"deb": build_deb, "rpm": build_rpm, "tar": build_tar, "appimage": build_appimage}
-    for kind in arch["files"]:
-        with tempfile.TemporaryDirectory(prefix="yesb-package-") as staging:
-            builders[kind](spec, arch, Path(staging))
-    print("Done.")
+def build(format, arch, spec, tree, output):
+    """Write the format's package for arch, an architecture key of spec["archs"], to output."""
+    with tempfile.TemporaryDirectory(prefix=f"yesb-{format}-") as workdir:
+        BUILDERS[format](spec, spec["archs"][arch], Path(tree), Path(workdir), Path(output))
 
 
 if __name__ == "__main__":
-    main()
+    format, arch, spec, tree, output = sys.argv[1:]
+    spec = json.loads(Path(spec).read_text())
+    os.environ["SOURCE_DATE_EPOCH"] = str(spec["source_date_epoch"])
+    build(format, arch, spec, tree, output)

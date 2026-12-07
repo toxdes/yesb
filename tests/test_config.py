@@ -1,10 +1,12 @@
 import unittest
+from unittest.mock import patch
 
 from support import Project
 
 from yesb import __version__
 from yesb.config import Arch, ConfigError
 from yesb.config.model import pacman_version, package_version, release_version
+from yesb.helpers import images
 from yesb.publish import TARGETS
 
 PACKAGES = """
@@ -78,24 +80,37 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("deb.helper_image: must be pinned by sha256 digest", problems)
         self.assertIn("project.maintainer: required to build deb and rpm packages", problems)
 
-    def test_assets_default_to_every_format(self):
-        package = Project(
-            self,
+    def test_the_dockerfile_installs_files_and_appimage_paths_point_into_it(self):
+        problems = self.problems(
             PACKAGES
             + """
+[package]
+binary = "example"
+
 [[package.assets]]
 source = "LICENSE"
 dest = "/usr/share/licenses/example/LICENSE"
 
-[[package.assets]]
-source = "example.conf"
-dest = "/etc/example.conf"
-formats = ["deb", "rpm"]
-""",
-        ).config().package
+[package.appimage]
+icon = "example.png"
+"""
+        )
+        removed = "removed: install files in the Dockerfile's last stage, at their installed paths"
+        self.assertEqual(
+            problems,
+            [
+                f"package.binary: {removed}",
+                f"package.assets: {removed}",
+                "package.appimage.icon: must be an absolute package path",
+            ],
+        )
+        appimage = Project(self, PACKAGES).config().package.appimage
+        self.assertEqual((str(appimage.binary), appimage.icon), ("/usr/bin/example", None))
 
-        self.assertEqual([asset.dest.name for asset in package.assets_for("tar")], ["LICENSE"])
-        self.assertEqual([asset.dest.name for asset in package.assets_for("rpm")], ["LICENSE", "example.conf"])
+    def test_deb_and_rpm_need_a_helper_image_when_yesb_names_none(self):
+        with patch.dict(images.DEFAULT_IMAGES, deb=None, rpm=None):
+            problems = self.problems(PACKAGES)
+        self.assertEqual(problems, ["deb.helper_image: required", "rpm.helper_image: required"])
 
     def test_package_model_is_validated(self):
         problems = self.problems(
@@ -103,20 +118,9 @@ formats = ["deb", "rpm"]
             + """
 [deb.scripts]
 postinst = "missing.sh"
-
-[[package.deb.assets]]
-source = "a"
-dest = "/a"
-
-[[package.assets]]
-source = "b"
-dest = "/b"
-formats = ["appimage"]
 """
         )
 
-        self.assertIn("package.deb: replaced by [[package.assets]] with formats = [...]", problems)
-        self.assertIn("package.assets[0].formats: must name some of: deb, rpm, tar", problems)
         self.assertIn("deb.depends: invalid package relation: 'libc6\\nEvil: yes'", problems)
         self.assertTrue(any(problem.startswith("deb.scripts.postinst: not a file:") for problem in problems))
         self.assertFalse(any(problem.startswith("deb.recommends") for problem in problems))
@@ -153,8 +157,6 @@ reason = "y"
         problems = self.problems(PACKAGES + '\n[hosting]\napt_prefix = "apt"\n\n[hosting.apt]\n\n[hosting.rpm]\n')
 
         self.assertIn('hosting.apt_prefix: replaced by [hosting.apt] prefix = ...', problems)
-        self.assertIn("deb.helper_image: required by [hosting.apt]", problems)
-        self.assertIn("rpm.helper_image: required by [hosting.rpm]", problems)
         self.assertEqual(self.problems("\n[hosting.rpm]\n"), ["hosting.rpm: requires [rpm]"])
 
     def test_rejects_unknown_nested_keys(self):

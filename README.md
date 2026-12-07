@@ -36,19 +36,12 @@ public_base_url = "https://packages.example.com"
 [hosting.apt]
 ```
 
-Dockerfile packaging stage:
+The Dockerfile's last stage holds the files to install, at their installed
+paths:
 
 ```dockerfile
-FROM debian:trixie-slim AS package
-RUN apt-get update && apt-get install -y --no-install-recommends python3 dpkg rpm
-ARG TARGETARCH
-WORKDIR /build
-COPY --from=app /app/myapp ./
-COPY --from=yesb / /yesb/
-RUN python3 /yesb/package.py
-
 FROM scratch
-COPY --from=package /output/ /
+COPY --from=app /app/myapp /usr/bin/myapp
 ```
 
 Release:

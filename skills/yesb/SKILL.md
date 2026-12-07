@@ -1,6 +1,6 @@
 ---
 name: yesb
-description: Configure, build, validate, and publish application releases with the toxdes/yesb toolkit. Use when a project needs release.toml, a compatible Dockerfile packaging stage, Debian or RPM repositories, AUR packages, direct release artifacts, GitHub releases, Homebrew taps, optional Docker images, checksums, Cloudflare R2 uploads, or Cloudflare cache operations.
+description: Configure, build, validate, and publish application releases with the toxdes/yesb toolkit. Use when a project needs release.toml, a Dockerfile, Debian or RPM repositories, AUR packages, direct release artifacts, GitHub releases, Homebrew taps, optional Docker images, checksums, Cloudflare R2 uploads, or Cloudflare cache operations.
 ---
 
 # yesb releases
@@ -17,18 +17,12 @@ Never add yesb to the project's dependencies.
    dependencies.
 2. Write `release.toml`. First line: `yesb = "<version>"`. Keys:
    [release-toml.md](references/release-toml.md).
-3. Add a packaging stage to the Dockerfile:
+3. End the Dockerfile with the files to install, at their installed paths:
 
    ```dockerfile
-   FROM debian:trixie-slim AS package
-   ARG TARGETARCH
-   WORKDIR /build
-   COPY --from=app /app/myapp ./
-   COPY --from=yesb / /yesb/
-   RUN python3 /yesb/package.py      # needs python3, dpkg-deb, rpmbuild, tar
-
    FROM scratch
-   COPY --from=package /output/ /
+   COPY --from=app /app/myapp /usr/bin/myapp
+   COPY packaging/myapp.desktop /usr/share/applications/
    ```
 
 4. Run `yesb check`, `yesb build`, `yesb lint`.
@@ -73,7 +67,8 @@ yesb --env FILE publish TARGET...      # direct github apt rpm docker aur homebr
    - `[[release.artifacts]]` becomes `tar.<arch>` IDs or `[artifacts.<id>]`.
    - List uploads in `[direct].artifacts`.
    - AUR `-bin` or Homebrew with both `[direct]` and `[github]`: add `[downloads] from = "direct"`.
-4. Use `COPY --from=yesb / /yesb/` and `RUN python3 /yesb/package.py`.
+4. Replace the packaging stage with a last stage that copies the binary to
+   `/usr/bin/` and each `[[package.assets]]` `source` to its `dest`.
 5. Replace scripts:
 
    | Before | After |

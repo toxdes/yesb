@@ -66,10 +66,7 @@ platforms = ["linux/amd64"]     # default; also linux/arm64
 EXAMPLE = "value"
 ```
 
-yesb passes `VERSION` and `GIT_SHA` unless `[build.args]` sets them, and
-`INCLUDE_APPIMAGE=1` when a destination uses an `appimage.*` ID. AppImage
-builds need `ldd`, `glib-compile-schemas`, `mksquashfs`, and
-`/usr/local/share/appimage-runtime` in the packaging stage.
+yesb passes `VERSION` and `GIT_SHA` unless `[build.args]` sets them.
 
 ## Artifacts
 
@@ -157,39 +154,63 @@ prints `brew install` when `[homebrew]` is set.
 
 ## Package contents
 
-```toml
-[package]
-binary = "myapp"                # default: project.id
+The Dockerfile's last stage holds the files to install, at their installed
+paths. yesb packages it as the deb, RPM, and tar of each platform.
 
-[[package.assets]]
-source = "packaging/myapp.desktop"
-dest = "/usr/share/applications/myapp.desktop"
-mode = 0o644                    # default
-formats = ["deb", "rpm"]        # default: ["deb", "rpm", "tar"]
-
-[[package.assets]]
-source = "share"                # a directory installs every file below it
-dest = "/usr/share/myapp"
-
-[package.appimage]
-icon = "packaging/myapp.png"
-desktop = "packaging/myapp.desktop"
+```dockerfile
+FROM scratch
+COPY --from=build /src/target/release/myapp /usr/bin/myapp
+COPY --chmod=0755 packaging/myapp-helper /usr/bin/
+COPY packaging/myapp.desktop /usr/share/applications/
+COPY share/ /usr/share/myapp/
 ```
 
-- `source` is relative to `/build` in the packaging stage.
-- Directories inside a directory asset get mode `0755`.
-- Files are owned by `root:root`.
+- Files keep their modes. Everything is owned by `root:root`.
+- RPMs own the directories named after the package, such as
+  `/usr/share/myapp`, and empty directories.
 
-| Destination | deb | RPM |
+| Path | deb | RPM |
 |---|---|---|
 | `/etc/...` | conffile | `%config(noreplace)` |
-| `/usr/share/licenses/...` | file | `%license` |
+| `/usr/share/licenses/...` | left out, `copyright` has the license | `%license` |
 | `/usr/share/doc/...` | file | `%doc` |
 
 To run a service as its own user, ship files to `/usr/lib/sysusers.d/` and
 `/usr/lib/tmpfiles.d/`. The deb `postinst` and RPM `%post` then start with
 `systemd-sysusers` and `systemd-tmpfiles --create`, and the packages depend
 on those tools.
+
+### AppImage
+
+An AppImage bundles the libraries its binary links, so it builds in your build
+environment. yesb builds the stage named `appimage` when a destination uses an
+`appimage.*` ID:
+
+```dockerfile
+FROM scratch AS files
+COPY --from=build /app/myapp /usr/bin/myapp
+COPY packaging/myapp.desktop /usr/share/applications/
+COPY packaging/myapp.png /usr/share/icons/hicolor/256x256/apps/
+
+# needs python3, ldd, glib-compile-schemas, mksquashfs,
+# and /usr/local/share/appimage-runtime
+FROM build AS appimage-build
+COPY --from=files / /build/
+COPY --from=yesb / /yesb/
+RUN python3 /yesb/appimage.py
+
+FROM scratch AS appimage
+COPY --from=appimage-build /output/ /
+
+FROM files
+```
+
+```toml
+[package.appimage]
+binary = "/usr/bin/myapp"       # default: /usr/bin/<project.id>
+icon = "/usr/share/icons/hicolor/256x256/apps/myapp.png"
+desktop = "/usr/share/applications/myapp.desktop"
+```
 
 ## Lint
 
@@ -362,7 +383,7 @@ tap = "yourorg/tap"
 remote = "git@github.com:yourorg/homebrew-tap.git"  # default for a GitHub tap
 branch = "main"                 # default
 formula = "myapp"
-binary = "myapp"                # default: package.binary; installed into bin
+binary = "myapp"                # default: project.id; installed into bin
 
 [[homebrew.assets]]
 source = "share/man/man1/myapp.1"   # path in the archive

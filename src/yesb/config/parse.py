@@ -7,7 +7,6 @@ from pathlib import Path, PurePosixPath
 
 from yesb import __version__
 from yesb.config.model import (
-    ASSET_FORMATS,
     AUR_ARCHIVES,
     BUILT_FORMATS,
     DEB_RELATIONS,
@@ -19,7 +18,7 @@ from yesb.config.model import (
     AptHosting,
     Arch,
     Artifact,
-    Asset,
+    AppImage,
     Aur,
     Build,
     Config,
@@ -288,43 +287,30 @@ class _Parser:
             args=table.scalars("args"),
         )
 
-    def asset(self, entry):
-        dest = entry.str("dest", _REQUIRED)
-        if isinstance(dest, str):
-            dest = PurePosixPath(dest)
-            if not dest.is_absolute() or ".." in dest.parts or dest == PurePosixPath("/"):
-                dest = entry.fail("dest", "must be an absolute package path")
-        mode = entry.int("mode", 0o644)
-        if isinstance(mode, int) and not 0 <= mode <= 0o7777:
-            mode = entry.fail("mode", "must be a file mode")
-        formats = entry.str_list("formats", ASSET_FORMATS)
-        if isinstance(formats, tuple):
-            if formats and set(formats) <= set(ASSET_FORMATS):
-                formats = frozenset(formats)
-            else:
-                formats = entry.fail("formats", f"must name some of: {', '.join(ASSET_FORMATS)}")
-        return Asset(source=self.relative(entry, "source"), dest=dest, mode=mode, formats=formats)
+    def package_path(self, table, name, default):
+        """An absolute path inside the package, such as /usr/bin/myapp."""
+        value = table.str(name, default)
+        if isinstance(value, str):
+            path = PurePosixPath(value)
+            if not path.is_absolute() or ".." in path.parts or path == PurePosixPath("/"):
+                return table.fail(name, "must be an absolute package path")
+            return path
+        return value
 
     def package(self, table, project_id):
         table = table or _Table({}, "package", self.problems)
-        binary = table.str("binary", project_id)
-        if isinstance(binary, str) and PurePosixPath(binary).name != binary:
-            binary = table.fail("binary", "must be a filename")
-        for legacy in ("deb", "rpm", "archive"):
-            if table.has(legacy):
-                table.read.add(legacy)
-                table.fail(legacy, "replaced by [[package.assets]] with formats = [...]")
-        assets = []
-        for entry in table.tables("assets"):
-            assets.append(self.asset(entry))
-            entry.close()
+        for removed in ("binary", "assets", "deb", "rpm", "archive"):
+            if table.has(removed):
+                table.read.add(removed)
+                table.fail(removed, "removed: install files in the Dockerfile's last stage, at their installed paths")
         appimage = table.table("appimage") or _Table({}, "package.appimage", self.problems)
         package = Package(
-            binary=binary,
-            assets=tuple(assets),
             lint_overrides=self.lint_overrides(table),
-            appimage_icon=self.relative(appimage, "icon", None),
-            appimage_desktop=self.relative(appimage, "desktop", None),
+            appimage=AppImage(
+                binary=self.package_path(appimage, "binary", f"/usr/bin/{project_id}"),
+                icon=self.package_path(appimage, "icon", None),
+                desktop=self.package_path(appimage, "desktop", None),
+            ),
         )
         appimage.close()
         table.close()
@@ -359,7 +345,7 @@ class _Parser:
             scripts=self.scripts(table, DEB_SCRIPTS),
             section=table.str("section", "utils"),
             priority=table.str("priority", "optional"),
-            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["deb"]),
+            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["deb"] or _REQUIRED),
         )
 
     def rpm(self, table, project_id):
@@ -368,7 +354,7 @@ class _Parser:
             release=table.str("release", "1", pattern=SAFE_VERSION),
             relations=self.relations(table, RPM_RELATIONS, RPM_RELATION),
             scripts=self.scripts(table, RPM_SCRIPTS),
-            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["rpm"]),
+            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["rpm"] or _REQUIRED),
         )
 
     def artifacts(self, table, project, build, deb, rpm):
@@ -536,7 +522,7 @@ class _Parser:
                         self.problems.append(f"aur.{error}")
         return aur
 
-    def homebrew(self, table, package, artifacts):
+    def homebrew(self, table, project_id, artifacts):
         tap = table.str("tap", _REQUIRED, pattern=re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
         default_remote = None
         if isinstance(tap, str):
@@ -567,7 +553,7 @@ class _Parser:
             if sorted(entries.data) not in (["universal"], ["arm64", "x86_64"]):
                 table.fail("archives", "must provide x86_64 and arm64, or one universal archive")
             entries.close()
-        binary = self.relative(table, "binary", package.binary)
+        binary = self.relative(table, "binary", project_id)
         return Homebrew(
             tap=tap,
             formula=table.str("formula", _REQUIRED, pattern=re.compile(r"[a-z0-9][a-z0-9+._-]*")),
@@ -696,7 +682,7 @@ def parse_config(data, root, path="release.toml"):
     if downloads_table is not None:
         downloads_table.close()
     aur = section("aur", parser.aur, project)
-    homebrew = section("homebrew", parser.homebrew, package, artifacts)
+    homebrew = section("homebrew", parser.homebrew, project.id, artifacts)
     docker = section("docker", parser.docker)
     install = section("install", lambda table: True) or False
     top.close()
@@ -706,8 +692,6 @@ def parse_config(data, root, path="release.toml"):
         if section is not None:
             if format_section is None:
                 problems.append(f"hosting.{repository}: requires [{format}]")
-            elif format_section.helper_image is None:
-                problems.append(f"{format}.helper_image: required by [hosting.{repository}]")
             if section.history == "github":
                 key = f"hosting.{repository}.history"
                 if github is None:

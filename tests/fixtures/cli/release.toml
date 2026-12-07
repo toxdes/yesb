@@ -12,24 +12,6 @@ homepage = "https://example.com/greet"
 license = "MIT"
 license_file = "LICENSE"
 
-[[package.assets]]
-source = "greet-shout"
-dest = "/usr/bin/greet-shout"
-mode = 0o755
-
-[[package.assets]]
-source = "greet.1"
-dest = "/usr/share/man/man1/greet.1"
-
-[[package.assets]]
-source = "greet-shout.1"
-dest = "/usr/share/man/man1/greet-shout.1"
-
-[[package.assets]]
-source = "LICENSE"
-dest = "/usr/share/licenses/greet/LICENSE"
-formats = ["rpm", "tar"]
-
 [[package.lint.overrides]]
 tool = "lintian"
 tag = "shared-library-lacks-prerequisites"

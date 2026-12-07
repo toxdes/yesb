@@ -58,12 +58,6 @@ RPMLINT = Linter("rpmlint", ("rpmlint",), re.compile(r"\S+: ([EW]): (\S+)(.*)"),
 NAMCAP = Linter("namcap", ("namcap", "-m"), re.compile(r"\S+ \(\S+\) ([EW]): (\S+)(.*)"), frozenset({0}))
 
 
-def require_image(image, key):
-    if image is None:
-        raise RuntimeError(f"{key}: required to lint; pin a Yesb helper image by sha256 digest")
-    return image
-
-
 def lint(config):
     """Lint every built deb and rpm and every AUR recipe; return the findings and the tools that ran."""
     findings, tools = [], set()
@@ -71,7 +65,7 @@ def lint(config):
     for format, linter, section in (("deb", LINTIAN, config.deb), ("rpm", RPMLINT, config.rpm)):
         ids = [artifact.id for artifact in built if artifact.format == format]
         if ids:
-            image = require_image(section.helper_image, f"{format}.helper_image")
+            image = section.helper_image
             require_helper_code(image)
             tools.add(linter.tool)
             for path in config.output_paths(ids):

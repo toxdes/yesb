@@ -6,12 +6,12 @@
 
 - yesb is a PyPI package: `uvx yesb@<version>`. Submodule scripts are removed.
 - `release.toml` starts with `yesb = "<version>"`. Unknown keys are errors.
-- Packaging stages run `COPY --from=yesb / /yesb/` and `python3 /yesb/package.py`.
+- yesb builds the deb, RPM, and tar from the files in the Dockerfile's last stage. Replace the packaging stage with a last stage that copies the binary to `/usr/bin/<binary>` and each `[[package.assets]]` `source` to its `dest`. Use `COPY --chmod` for `mode`. Then delete `[package].binary` and `[[package.assets]]`. An asset limited by `formats` now ships in every format, except that debs leave out `/usr/share/licenses`.
+- AppImages build from a Dockerfile stage named `appimage` that runs `python3 /yesb/appimage.py`. `[package.appimage]` takes installed paths, plus `binary`. `INCLUDE_APPIMAGE` is no longer passed.
 - `--dry-run` is `yesb plan`. `yesb publish` needs targets or `--all`.
 - `[[release.artifacts]]` is `[artifacts.<id>]` plus `[direct].artifacts`.
 - AUR and Homebrew download from `[downloads].from`. `[[homebrew.archives]]` is `[homebrew.archives]`.
 - `[aur].binary = true` publishes `-bin`.
-- Per-format asset lists are one `[[package.assets]]`, with optional `formats`.
 - `[hosting.apt]` and `[hosting.rpm]` turn on those targets and hold `prefix`.
 - yesb refuses an apt or rpm helper image whose helper code differs from its own. Delete `helper_image` and `srcinfo_helper_image` to use the images each yesb version names.
 - `yesb build` signs RPMs. Set `GPG_KEY_ID` for the build.
@@ -40,7 +40,8 @@
 - `yesb publish direct` writes `<release_prefix>/<project.id>.latest`.
 - `yesb lint`: lintian, rpmlint, namcap.
 - Reproducible debs, RPMs, and archives.
-- Directory assets, maintainer scripts, and more package relationships.
+- Maintainer scripts and more package relationships.
+- Debs and RPMs build in the helper images without emulation, so arm64 packaging no longer needs QEMU.
 
 ### Fixed
 

@@ -5,17 +5,18 @@ import json
 import re
 import shlex
 import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from yesb import install
+from yesb import install, package
 from yesb.config.model import DEB_RELATIONS, package_version
-from yesb.helpers.container import sign_rpms
+from yesb.helpers.container import build_package, sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
 from yesb.signing import signer_from_env
 
-PACKAGER = Path(__file__).with_name("package.py")
+APPIMAGE = Path(__file__).with_name("appimage.py")
 SYSUSERS_DIR = PurePosixPath("/usr/lib/sysusers.d")
 TMPFILES_DIR = PurePosixPath("/usr/lib/tmpfiles.d")
 SHELL_SHEBANG = re.compile(r"#! ?/bin/sh(?: .*)?")
@@ -25,16 +26,16 @@ DEB_TOOL_DEPENDS = {
 }
 
 
-def systemd_config_commands(assets, root=""):
-    """Return commands that apply shipped sysusers.d and tmpfiles.d files, users first.
+def systemd_config_commands(paths, root=""):
+    """Return commands that apply the installed sysusers.d and tmpfiles.d files, users first.
 
     RPM and pacman apply these files through systemd file triggers, but only
     while systemd runs; dpkg has none. Packages run these after install.
     """
     commands = []
-    if any(asset.dest.parent == SYSUSERS_DIR for asset in assets):
+    if any(path.parent == SYSUSERS_DIR for path in paths):
         commands.append(f"systemd-sysusers{root}")
-    tmpfiles = sorted(shlex.quote(asset.dest.name) for asset in assets if asset.dest.parent == TMPFILES_DIR)
+    tmpfiles = sorted(shlex.quote(path.name) for path in paths if path.parent == TMPFILES_DIR)
     if tmpfiles:
         commands.append(f"systemd-tmpfiles{root} --create {' '.join(tmpfiles)}")
     return commands
@@ -48,10 +49,10 @@ def after_shebang(key, script, lines):
     return f"{shebang}\n{lines}{body}"
 
 
-def deb_scripts(deb, assets):
+def deb_scripts(deb, paths):
     """Return maintainer scripts and the dependencies they add."""
     scripts = {name: path.read_text() for name, path in deb.scripts.items()}
-    commands = systemd_config_commands(assets, root=' ${DPKG_ROOT:+--root="$DPKG_ROOT"}')
+    commands = systemd_config_commands(paths, root=' ${DPKG_ROOT:+--root="$DPKG_ROOT"}')
     if commands:
         body = "".join(f"    {command}\n" for command in commands)
         hook = f'case "$1" in\nconfigure|abort-upgrade|abort-deconfigure|abort-remove)\n{body}    ;;\nesac\n'
@@ -60,13 +61,13 @@ def deb_scripts(deb, assets):
     return scripts, [DEB_TOOL_DEPENDS[command.split()[0]] for command in commands]
 
 
-def rpm_scriptlets(rpm, assets):
+def rpm_scriptlets(rpm, paths):
     """Render [rpm.scripts] as spec sections and return the post requirements they add.
 
     A shebang selects the interpreter; without one, rpm uses /bin/sh.
     """
     scripts = {name: path.read_text() for name, path in rpm.scripts.items()}
-    commands = systemd_config_commands(assets)
+    commands = systemd_config_commands(paths)
     if commands:
         post = scripts.get("post", "#!/bin/sh\n")
         if not post.startswith("#!"):
@@ -124,39 +125,28 @@ def rpm_changelog(project, release, timestamp):
     return entry.replace("%", "%%")
 
 
-def package_spec(config):
-    """Everything package.py needs, resolved on the host."""
-    project, package = config.project, config.package
-    built = config.built()
+def package_spec(config, paths):
+    """Everything yesb.package needs, resolved on the host. paths are the installed files."""
+    project = config.project
     timestamp = release_time(config.root)
-
-    def assets(format):
-        entries = package.assets_for(format)
-        return [{"source": str(asset.source), "dest": str(asset.dest), "mode": asset.mode} for asset in entries]
-
-    def optional(path):
-        return str(path) if path else None
-
     archs = {}
-    for artifact in built:
-        arch = archs.setdefault(artifact.arch.deb, {"deb": artifact.arch.deb, "rpm": artifact.arch.rpm, "files": {}})
-        arch["files"][artifact.format] = artifact.file
+    for artifact in config.built():
+        if artifact.format != "appimage":
+            arch = archs.setdefault(artifact.arch.deb, {"deb": artifact.arch.deb, "rpm": artifact.arch.rpm, "files": {}})
+            arch["files"][artifact.format] = artifact.file
     spec = {
         "id": project.id,
         "version": project.version,
         "package_version": package_version(project.version),
-        "binary": package.binary,
         "description": project.description,
         "long_description": project.long_description,
         "maintainer": project.maintainer,
         "license": project.license,
         "source_date_epoch": timestamp,
         "archs": archs,
-        "tar": {"assets": assets("tar")},
-        "appimage": {"icon": optional(package.appimage_icon), "desktop": optional(package.appimage_desktop)},
     }
     if config.deb:
-        scripts, depends = deb_scripts(config.deb, package.assets_for("deb"))
+        scripts, depends = deb_scripts(config.deb, paths)
         relations = {field: list(config.deb.relations.get(field, ())) for field in DEB_RELATIONS.values()}
         relations["Depends"] = list(dict.fromkeys([*relations["Depends"], *depends]))
         spec["deb"] = {
@@ -167,11 +157,10 @@ def package_spec(config):
             "relations": {field: values for field, values in relations.items() if values},
             "section": config.deb.section,
             "priority": config.deb.priority,
-            "assets": assets("deb"),
             "scripts": scripts,
         }
     if config.rpm:
-        scriptlets, requires = rpm_scriptlets(config.rpm, package.assets_for("rpm"))
+        scriptlets, requires = rpm_scriptlets(config.rpm, paths)
         relations = {tag: list(values) for tag, values in config.rpm.relations.items()}
         if requires:
             relations["Requires(post)"] = requires
@@ -181,7 +170,6 @@ def package_spec(config):
             "url": project.homepage or project.repository,
             "changelog": rpm_changelog(project, config.rpm.release, timestamp),
             "relations": relations,
-            "assets": assets("rpm"),
             "scriptlets": scriptlets,
         }
     return spec
@@ -243,34 +231,80 @@ def replace_output(source, destination):
         shutil.rmtree(backup) if backup.is_dir() else backup.unlink()
 
 
+def buildx(config, output, target=None, yesb=None):
+    """Run docker buildx for every platform; output is a --output value."""
+    settings = config.build
+    build_args = {"VERSION": config.project.version, "GIT_SHA": git_revision(settings.context), **settings.args}
+    command = ["docker", "buildx", "build", "--platform", ",".join(arch.platform for arch in settings.archs)]
+    for key, value in build_args.items():
+        command += ["--build-arg", f"{key}={value}"]
+    if target:
+        command += ["--target", target]
+    if yesb:
+        command += ["--build-context", f"yesb={yesb}"]
+    command += ["--output", output, "--progress=plain", "-f", str(settings.dockerfile), str(settings.context)]
+    run(command)
+
+
+def installed_paths(tree):
+    """Package paths of the files and links below tree."""
+    paths = set()
+    for path in tree.rglob("*"):
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            raise RuntimeError(f"the Dockerfile's last stage exports a special file: /{path.relative_to(tree)}")
+        if not stat.S_ISDIR(mode):
+            paths.add(PurePosixPath("/", path.relative_to(tree)))
+    if not paths:
+        raise RuntimeError("the Dockerfile's last stage exports no files")
+    return paths
+
+
+def build_appimages(config, staging, workdir):
+    """Build the Dockerfile's appimage stage with appimage.py and its spec as the yesb context."""
+    appimage = config.package.appimage
+    context = workdir / "yesb"
+    context.mkdir()
+    shutil.copy2(APPIMAGE, context / "appimage.py")
+    spec = {
+        "binary": str(appimage.binary),
+        "icon": appimage.icon and str(appimage.icon),
+        "desktop": appimage.desktop and str(appimage.desktop),
+        "files": {artifact.arch.deb: artifact.file for artifact in config.built() if artifact.format == "appimage"},
+    }
+    (context / "appimage-spec.json").write_text(json.dumps(spec, indent=2))
+    buildx(config, f"type=local,dest={staging},platform-split=true", target="appimage", yesb=context)
+    flatten_output(staging)
+
+
 def run_packager(config, staging):
-    """Build packages for every platform with Buildx into staging."""
+    """Export the installed files of every platform and package them; AppImages come from the appimage stage."""
     settings = config.build
     if not settings.dockerfile.is_file():
         raise RuntimeError(f"build.dockerfile: not a file: {settings.dockerfile}")
-    build_args = {"VERSION": config.project.version, "GIT_SHA": git_revision(settings.context), **settings.args}
-    if any(artifact.format == "appimage" for artifact in config.built()):
-        build_args["INCLUDE_APPIMAGE"] = "1"
     require_buildx(settings.archs)
-    with tempfile.TemporaryDirectory(prefix="yesb-packager-") as packager:
-        shutil.copy2(PACKAGER, Path(packager) / "package.py")
-        (Path(packager) / "package-spec.json").write_text(json.dumps(package_spec(config), indent=2))
-        command = ["docker", "buildx", "build", "--platform", ",".join(arch.platform for arch in settings.archs)]
-        for key, value in build_args.items():
-            command += ["--build-arg", f"{key}={value}"]
-        command += [
-            "--build-context",
-            f"yesb={packager}",
-            "--output",
-            f"type=local,dest={staging}",
-            "--progress=plain",
-            "-f",
-            str(settings.dockerfile),
-            str(settings.context),
-        ]
-        print(f"\nBuilding {config.project.id} for {', '.join(arch.platform for arch in settings.archs)} ...\n")
-        run(command)
-    flatten_output(staging)
+    built = config.built()
+    print(f"\nBuilding {config.project.id} for {', '.join(arch.platform for arch in settings.archs)} ...\n")
+    with tempfile.TemporaryDirectory(prefix="yesb-build-") as directory:
+        workdir = Path(directory)
+        if any(artifact.format == "appimage" for artifact in built):
+            build_appimages(config, staging, workdir)
+        if not any(artifact.format in package.BUILDERS for artifact in built):
+            return
+        trees = workdir / "trees"
+        buildx(config, f"type=local,dest={trees},platform-split=true")
+        tree = {arch.deb: trees / arch.platform.replace("/", "_") for arch in settings.archs}
+        spec = package_spec(config, set().union(*(installed_paths(path) for path in tree.values())))
+        spec_path = workdir / "spec.json"
+        spec_path.write_text(json.dumps(spec, indent=2))
+        images = {"deb": config.deb and config.deb.helper_image, "rpm": config.rpm and config.rpm.helper_image}
+        for arch, entry in spec["archs"].items():
+            for format, file in entry["files"].items():
+                print(f"  {file}")
+                if format == "tar":
+                    package.build(format, arch, spec, tree[arch], staging)
+                else:
+                    build_package(images[format], format, arch, spec_path, tree[arch], staging)
 
 
 def sign_built_rpms(config, staging):
@@ -282,8 +316,6 @@ def sign_built_rpms(config, staging):
     if signer is None:
         print("GPG_KEY_ID is unset: RPMs are unsigned")
         return
-    if config.rpm.helper_image is None:
-        raise RuntimeError("rpm.helper_image: required to sign RPMs when GPG_KEY_ID is set")
     sign_rpms(config.rpm.helper_image, rpms, signer)
 
 
