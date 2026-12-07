@@ -11,6 +11,8 @@ Run yesb with the version that `release.toml` pins in `yesb = "<version>"`:
 uvx yesb@<version> <command>
 ```
 
+If `uv` is missing, stop and ask the user to install it.
+
 A project without `release.toml` uses `uvx yesb@latest init`, which writes the
 pin. Never add yesb to the project's dependencies.
 
@@ -92,7 +94,7 @@ Pick the task:
 6. Verify:
 
    ```sh
-   yesb check
+   yesb --env release.env check   # tools, platforms, signing keys
    yesb build
    yesb lint                 # fix findings; override only with a reason
    yesb serve apt            # prints the docker commands for an install test
@@ -107,7 +109,8 @@ Pick the task:
 ## Release
 
 1. Check the tree is clean and on the default branch, up to date with its
-   remote. Run `yesb check`.
+   remote. Run `yesb check` and fix every error. A key warning is fine when CI
+   holds the key.
 2. Pick the version. Bump the part the user named. For "a new release" with no
    part, propose one from the commits since the last tag and confirm it:
    breaking change major, feature minor, otherwise patch. Pre-releases are

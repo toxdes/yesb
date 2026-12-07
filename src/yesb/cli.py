@@ -7,12 +7,16 @@ import tempfile
 from pathlib import Path
 
 from yesb import __version__, ci, init
+from yesb.apk import KEY_ENV as APK_KEY_ENV
+from yesb.apk import signer_from_env as apk_signer
 from yesb.build import build
 from yesb.config import ConfigError, load_config
+from yesb.config.model import Arch
 from yesb.env import load_env_file
 from yesb.lint import lint, unaccepted
-from yesb.process import check_tools
+from yesb.process import check_tools, require_buildx
 from yesb.publish import TARGET_NAMES, TARGETS, apk, apt, execute, rpm
+from yesb.signing import signer_from_env as gpg_signer
 
 
 def _config(args):
@@ -20,9 +24,13 @@ def _config(args):
 
 
 def _check(args):
+    """Fail on what would stop a build or publish; warn about keys CI may set instead."""
     config = _config(args)
     configured = [target.name for target in TARGETS if target.configured(config)]
+    repositories = config.hosting.apt or config.hosting.rpm
     tools = {"docker"}
+    if config.rpm or repositories:
+        tools.add("gpg")
     if config.aur:
         tools |= {"git", "ssh"}
     if config.homebrew:
@@ -30,6 +38,13 @@ def _check(args):
     if config.apk:
         tools.add("openssl")
     check_tools(*sorted(tools))
+    platforms = {*config.build.archs, *(config.docker.archs if config.docker else ())}
+    require_buildx([arch for arch in Arch if arch in platforms])
+    unsigned = [what for what, on in (("RPMs", config.rpm), ("repositories", repositories)) if on]
+    if unsigned and gpg_signer() is None:
+        print(f"warning: GPG_KEY_ID is unset: {' and '.join(unsigned)} are unsigned", file=sys.stderr)
+    if config.apk and apk_signer(config.hosting.origin) is None:
+        print(f"warning: {APK_KEY_ENV} is unset: apks are unsigned and cannot be published", file=sys.stderr)
     print(f"{config.project.id} {config.project.version}: ok")
     print(f"targets: {' '.join(configured) or '(none)'}")
     if config.github:
@@ -129,7 +144,7 @@ def parser():
         command.add_argument(f"--{question.key.replace('_', '-')}", metavar="VALUE", help=question.flag_help)
     command.set_defaults(handler=_init)
 
-    command = commands.add_parser("check", help="validate release.toml and required tools")
+    command = commands.add_parser("check", help="validate release.toml, tools, build platforms, and signing keys")
     command.set_defaults(handler=_check)
 
     command = commands.add_parser("build", help="build packages and artifacts into the output directory")

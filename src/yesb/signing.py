@@ -11,7 +11,7 @@ class GpgSigner:
     def __init__(self, key, passphrase=None, timestamp=None):
         result = subprocess.run(
             ["gpg", "--batch", "--with-colons", "--fingerprint", "--list-secret-keys", "--", key],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, check=False,
         )
         fingerprints = [line.split(":")[9] for line in result.stdout.splitlines() if line.startswith("fpr:")]
         if not fingerprints:

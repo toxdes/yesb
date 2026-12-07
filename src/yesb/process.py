@@ -33,8 +33,8 @@ def git_revision(directory):
 def require_buildx(archs):
     """Fail early unless Docker, Buildx, and every requested platform are usable."""
     try:
-        run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True)
-        run(["docker", "buildx", "version"], capture_output=True)
+        subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, check=True)
+        subprocess.run(["docker", "buildx", "version"], capture_output=True, check=True)
         result = subprocess.run(
             ["docker", "buildx", "inspect", "--bootstrap"],
             capture_output=True,

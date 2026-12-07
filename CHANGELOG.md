@@ -37,6 +37,7 @@
 
 - `[apk]` and `[hosting.apk]` build and publish a signed Alpine repository. The install script uses it on Alpine.
 - `yesb publish` prints each object as it lands, with an upload progress bar on a terminal.
+- `yesb check` also checks the Buildx platforms and the signing keys in `GPG_KEY_ID` and `APK_PRIVATE_KEY_FILE`. It warns when a key is unset.
 - `yesb init` writes `release.toml` from a few questions, or from flags with `--yes`.
 - `yesb publish github`.
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.

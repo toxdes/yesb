@@ -1,5 +1,8 @@
 import contextlib
 import io
+import os
+import shutil
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -7,6 +10,7 @@ from unittest.mock import patch
 from support import Project
 
 from yesb.cli import main
+from yesb.config.model import Arch
 from yesb.plan import Change, Command, Plan
 from yesb.publish import Target
 
@@ -90,6 +94,75 @@ class PlanAndPublishCommandTests(unittest.TestCase):
         code, stderr = self.run_cli("check")
         self.assertEqual(code, 1)
         self.assertIn("dockr: unknown key (did you mean 'docker'?)", stderr)
+
+
+CHECK_PROJECT = f"""description = "An example"
+maintainer = "Example <example@example.com>"
+license = "MIT"
+
+[build]
+platforms = ["linux/arm64", "linux/amd64"]
+
+[rpm]
+helper_image = "example/rpm-helper@sha256:{"a" * 64}"
+
+[apk]
+
+[hosting]
+public_base_url = "https://packages.example.com"
+
+[hosting.rpm]
+[hosting.apk]
+"""
+
+
+@unittest.skipUnless(shutil.which("gpg"), "requires gpg")
+class CheckCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self, CHECK_PROJECT)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        environment = patch.dict(os.environ, {"GNUPGHOME": home.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("GPG_KEY_ID", "APK_PRIVATE_KEY_FILE"):
+            os.environ.pop(name, None)
+        self.tools, self.platforms = [], []
+
+    def run_cli(self, **env):
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, env),
+            patch("yesb.cli.check_tools", lambda *tools: self.tools.extend(tools)),
+            patch("yesb.cli.require_buildx", self.platforms.extend),
+            contextlib.redirect_stderr(stderr),
+            contextlib.redirect_stdout(stdout),
+        ):
+            code = main(["-C", str(self.project.root), "check"])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_checks_tools_and_platforms_and_warns_about_unset_keys(self):
+        code, stdout, stderr = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.tools, ["docker", "gpg", "openssl"])
+        self.assertEqual(self.platforms, [Arch.AMD64, Arch.ARM64])
+        self.assertEqual(
+            stderr,
+            "warning: GPG_KEY_ID is unset: RPMs and repositories are unsigned\n"
+            "warning: APK_PRIVATE_KEY_FILE is unset: apks are unsigned and cannot be published\n",
+        )
+        self.assertIn("example 1.2.3: ok\n", stdout)
+
+    def test_keys_that_are_set_must_be_usable(self):
+        cases = [
+            ({"GPG_KEY_ID": "missing@example.com"}, "error: no private signing key matches GPG_KEY_ID\n"),
+            ({"APK_PRIVATE_KEY_FILE": "/nonexistent/apk.rsa"}, "not a file: /nonexistent/apk.rsa"),
+        ]
+        for env, message in cases:
+            with self.subTest(message):
+                code, _, stderr = self.run_cli(**env)
+                self.assertEqual(code, 1)
+                self.assertIn(message, stderr)
 
 
 if __name__ == "__main__":
