@@ -83,6 +83,7 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("TAR_RELEASES=https://packages.example.com/releases\n", text)
         self.assertIn("BREW=o/tap/example\n", text)
         self.assertIn("VERSION=${EXAMPLE_VERSION:-}\n", text)
+        self.assertIn("ORIGIN=example\nLABEL=example\n", text)
 
     def test_github_downloads_split_the_tag_around_the_version(self):
         text = install.script(Project(self, GITHUB).config())

@@ -11,6 +11,8 @@ set -eu
 USAGE="usage: [__VERSION_VAR__=VERSION] install [--version VERSION] [--method __METHODS__] [--prefix DIR]"
 
 ID=__ID__
+ORIGIN=__ORIGIN__
+LABEL=__LABEL__
 APT_URL=__APT_URL__
 APT_SUITE=__APT_SUITE__
 APT_COMPONENT=__APT_COMPONENT__
@@ -66,45 +68,73 @@ as_root() {
 }
 
 
+# Whether the source files $2... already point at URL $1, so a shared repository is added once.
+configured() {
+    url=$1
+    shift
+    cat "$@" 2>/dev/null | tr -s ' \t' '  ' | sed 's/$/ /; s/= /=/; s/ =/=/' |
+        grep -qsF -e " $url " -e " $url/ " -e "baseurl=$url " -e "baseurl=$url/ "
+}
+
 install_apt() {
-    fetch "$APT_URL/pubkey.gpg" "$TMP/key"
-    as_root mkdir -p /etc/apt/keyrings
-    as_root cp "$TMP/key" "/etc/apt/keyrings/$ID.asc"
-    as_root chmod 0644 "/etc/apt/keyrings/$ID.asc"
-    echo "deb [signed-by=/etc/apt/keyrings/$ID.asc] $APT_URL $APT_SUITE $APT_COMPONENT" >"$TMP/list"
-    as_root cp "$TMP/list" "/etc/apt/sources.list.d/$ID.list"
-    as_root chmod 0644 "/etc/apt/sources.list.d/$ID.list"
+    if configured "$APT_URL" /etc/apt/sources.list /etc/apt/sources.list.d/*; then
+        echo "install: $APT_URL is already configured" >&2
+    else
+        key="/etc/apt/keyrings/$ORIGIN-archive-keyring.asc"
+        fetch "$APT_URL/pubkey.asc" "$TMP/key"
+        cat >"$TMP/sources" <<EOF
+Types: deb
+URIs: $APT_URL
+Suites: $APT_SUITE
+Components: $APT_COMPONENT
+Signed-By: $key
+EOF
+        as_root mkdir -p /etc/apt/keyrings
+        as_root cp "$TMP/key" "$key"
+        as_root chmod 0644 "$key"
+        as_root cp "$TMP/sources" "/etc/apt/sources.list.d/$ORIGIN.sources"
+        as_root chmod 0644 "/etc/apt/sources.list.d/$ORIGIN.sources"
+    fi
     as_root env DEBIAN_FRONTEND=noninteractive apt-get update
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$APT_PACKAGE${VERSION:+=$VERSION}"
 }
 
 install_rpm() {
+    repos=/etc/yum.repos.d
+    if have zypper; then repos=/etc/zypp/repos.d; fi
+    if configured "$RPM_URL" "$repos"/*; then
+        echo "install: $RPM_URL is already configured" >&2
+    else
+        add_rpm_repo "$repos"
+    fi
+    if have zypper; then
+        as_root zypper --non-interactive install "$RPM_PACKAGE${VERSION:+=$VERSION}"
+    elif have dnf; then
+        as_root dnf install -y "$RPM_PACKAGE${VERSION:+-$VERSION}"
+    else
+        as_root yum install -y "$RPM_PACKAGE${VERSION:+-$VERSION}"
+    fi
+}
+
+add_rpm_repo() {
     cat >"$TMP/repo" <<EOF
-[$ID]
-name=$ID
+[$ORIGIN]
+name=$LABEL
 baseurl=$RPM_URL
 type=rpm-md
 enabled=1
 autorefresh=1
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=$RPM_URL/pubkey.gpg
+gpgkey=$RPM_URL/pubkey.asc
 EOF
     if have zypper; then
-        fetch "$RPM_URL/pubkey.gpg" "$TMP/key"
+        fetch "$RPM_URL/pubkey.asc" "$TMP/key"
         as_root rpm --import "$TMP/key"
-        as_root cp "$TMP/repo" "/etc/zypp/repos.d/$ID.repo"
-        as_root chmod 0644 "/etc/zypp/repos.d/$ID.repo"
-        as_root zypper --non-interactive install "$RPM_PACKAGE${VERSION:+=$VERSION}"
-        return
     fi
-    as_root cp "$TMP/repo" "/etc/yum.repos.d/$ID.repo"
-    as_root chmod 0644 "/etc/yum.repos.d/$ID.repo"
-    if have dnf; then
-        as_root dnf install -y "$RPM_PACKAGE${VERSION:+-$VERSION}"
-    else
-        as_root yum install -y "$RPM_PACKAGE${VERSION:+-$VERSION}"
-    fi
+    as_root mkdir -p "$1"
+    as_root cp "$TMP/repo" "$1/$ORIGIN.repo"
+    as_root chmod 0644 "$1/$ORIGIN.repo"
 }
 
 latest() {
@@ -263,6 +293,8 @@ def script(config):
     apt, rpm, downloads = config.hosting.apt, config.hosting.rpm, config.downloads
     values = {
         "ID": config.project.id,
+        "ORIGIN": config.hosting.origin,
+        "LABEL": config.hosting.label,
         "VERSION_VAR": version_variable(config),
         "YESB": __version__,
         "METHODS": "|".join(methods(config)),

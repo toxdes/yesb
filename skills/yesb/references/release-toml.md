@@ -126,6 +126,18 @@ MYAPP_VERSION=1.2.3 install            # <PROJECT_ID>_VERSION; --version wins
 The script prints each command it runs as root. On openSUSE, `[rpm].requires`
 must use names openSUSE also has.
 
+The apt and rpm methods add the repository once, named after `[hosting]
+origin`. Projects sharing a repository share these files:
+
+```text
+/etc/apt/keyrings/toxdes-archive-keyring.asc
+/etc/apt/sources.list.d/toxdes.sources
+/etc/yum.repos.d/toxdes.repo            # /etc/zypp/repos.d/ on openSUSE
+```
+
+When a source already points at the repository URL, under any name, the
+script installs from it and adds nothing.
+
 The tarball method reads the latest version from `<project.id>.latest`, or
 from GitHub's latest release, and checks the SHA-256. On macOS the script
 prints `brew install` when `[homebrew]` is set.
