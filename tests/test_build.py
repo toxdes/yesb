@@ -10,7 +10,8 @@ from unittest.mock import patch
 from support import Project
 
 from yesb import package
-from yesb.build import installed_paths, package_spec
+from yesb.build import installed_paths, package_spec, platform_tree
+from yesb.config import Arch
 
 PACKAGES = """
 description = "An example"
@@ -170,6 +171,15 @@ class PackagerTests(unittest.TestCase):
         self.assertEqual(
             owned, ["/etc/example", "/usr/share/example", "/usr/share/example/themes", "/var/lib/state"]
         )
+
+    def test_platform_tree_accepts_a_flat_single_platform_export(self):
+        amd64, arm64 = Arch.from_platform("linux/amd64"), Arch.from_platform("linux/arm64")
+        with tempfile.TemporaryDirectory() as directory:
+            trees = Path(directory)
+            self.assertEqual(platform_tree(trees, amd64, (amd64,)), trees)
+            (trees / "linux_amd64").mkdir()
+            self.assertEqual(platform_tree(trees, amd64, (amd64,)), trees / "linux_amd64")
+            self.assertEqual(platform_tree(trees, arm64, (amd64, arm64)), trees / "linux_arm64")
 
     def test_installed_paths_lists_files_and_rejects_special_files(self):
         with tempfile.TemporaryDirectory() as directory:

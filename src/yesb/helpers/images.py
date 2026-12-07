@@ -10,7 +10,7 @@ ENTRY_POINTS = ("yesb.helpers.runner", "yesb.helpers.rpm_sign_adapter", "yesb.pa
 # Filled when the images are pushed for a release. None means the key is required.
 DEFAULT_IMAGES = {"deb": None, "rpm": None, "aur": None}
 # code_hash() of the code the default deb and rpm images run.
-DEFAULT_CODE = "5a7f67f3a591ff2067104991ed402ea2646a6d150e6f26b73bdfa8bdc8abb010"
+DEFAULT_CODE = "4beea0dcfe2f7cacdc770e279e60525ad4aaabdd80a93ad4f0babf635ff872ab"
 
 
 def module_path(module):

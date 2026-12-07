@@ -260,6 +260,12 @@ def installed_paths(tree):
     return paths
 
 
+def platform_tree(trees, arch, archs):
+    """The export of arch. BuildKit before 0.23 ignores platform-split for one platform and exports flat."""
+    split = trees / arch.platform.replace("/", "_")
+    return trees if len(archs) == 1 and not split.is_dir() else split
+
+
 def build_appimages(config, staging, workdir):
     """Build the Dockerfile's appimage stage with appimage.py and its spec as the yesb context."""
     appimage = config.package.appimage
@@ -293,7 +299,7 @@ def run_packager(config, staging):
             return
         trees = workdir / "trees"
         buildx(config, f"type=local,dest={trees},platform-split=true")
-        tree = {arch.deb: trees / arch.platform.replace("/", "_") for arch in settings.archs}
+        tree = {arch.deb: platform_tree(trees, arch, settings.archs) for arch in settings.archs}
         spec = package_spec(config, set().union(*(installed_paths(path) for path in tree.values())))
         spec_path = workdir / "spec.json"
         spec_path.write_text(json.dumps(spec, indent=2))

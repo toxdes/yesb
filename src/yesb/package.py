@@ -134,6 +134,8 @@ REPRODUCIBLE_RPM = [
         # Package the tree as given: no stripping, shebang rewriting, or debug packages.
         "__os_install_post %{nil}",
         "debug_package %{nil}",
+        # xz, not Fedora's zstd default: rpm 4.11 (CentOS 7, Amazon Linux 2) cannot unpack zstd.
+        "_binary_payload w9.xzdio",
     )
 ]
 
