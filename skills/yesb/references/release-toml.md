@@ -16,13 +16,13 @@ Rules:
 
 ```toml
 [project]
-id = "myapp"                     # required
+id = "<app_name>"                # required
 version_file = "VERSION"         # required
-name = "My App"
+name = "<display_name>"
 description = "A short package description"
 maintainer = "Your Name <you@example.com>"
-homepage = "https://example.com/myapp"
-repository = "https://github.com/example/myapp"
+homepage = "https://example.com/<app_name>"
+repository = "https://github.com/<owner>/<repo>"
 license = "MIT"
 license_file = "LICENSE"         # text for the deb copyright file
 long_description = """
@@ -38,7 +38,7 @@ Blank lines separate paragraphs."""
   | Format | `2.3.4-rc1` becomes |
   |---|---|
   | deb, rpm Version | `2.3.4~rc1` |
-  | RPM file name | `myapp-2.3.4.rc1-1.x86_64.rpm` |
+  | RPM file name | `<app_name>-2.3.4.rc1-1.x86_64.rpm` |
   | AUR `pkgver` | `2.3.4rc1` |
   | apk `pkgver` | `2.3.4_rc1-r0` |
   | other file names, tags | `2.3.4-rc1` |
@@ -83,8 +83,8 @@ yesb passes `VERSION` and `GIT_SHA` unless `[build.args]` sets them.
 
 ```toml
 [artifacts.windows]
-file = "myapp-{version}-windows.zip"   # required; may contain {version}
-source = "artifacts/myapp-windows.zip" # optional; yesb build copies it to dist/
+file = "<app_name>-{version}-windows.zip"  # required; may contain {version}
+source = "artifacts/<app_name>-windows.zip" # optional; yesb build copies it to dist/
 ```
 
 - IDs use lowercase letters, digits, `.`, `_`, and `-`.
@@ -100,7 +100,7 @@ source = "artifacts/myapp-windows.zip" # optional; yesb build copies it to dist/
 artifacts = ["tar.amd64", "tar.arm64", "windows"]
 
 [github]
-repository = "example/myapp"    # default: [project].repository on github.com
+repository = "<owner>/<repo>"   # default: [project].repository on github.com
 tag = "v{version}"              # default; {version} is the only placeholder
 artifacts = ["deb.amd64", "tar.amd64"]
 
@@ -135,7 +135,7 @@ from = "direct"                 # or "github"; needed only when both exist
 
 ```sh
 install --version 1.2.3 --method tar --prefix ~/apps
-MYAPP_VERSION=1.2.3 install            # <PROJECT_ID>_VERSION; --version wins
+MYAPP_VERSION=1.2.3 install            # project.id in uppercase, then _VERSION; --version wins
 ```
 
 The script prints each command it runs as root. On openSUSE, `[rpm].requires`
@@ -145,10 +145,10 @@ The apt, rpm, and apk methods add the repository once, named after
 `[hosting] origin`. Projects sharing a repository share these files:
 
 ```text
-/etc/apt/keyrings/toxdes-archive-keyring.asc
-/etc/apt/sources.list.d/toxdes.sources
-/etc/yum.repos.d/toxdes.repo            # /etc/zypp/repos.d/ on openSUSE
-/etc/apk/keys/toxdes.rsa.pub            # plus a line in /etc/apk/repositories
+/etc/apt/keyrings/<origin>-archive-keyring.asc
+/etc/apt/sources.list.d/<origin>.sources
+/etc/yum.repos.d/<origin>.repo          # /etc/zypp/repos.d/ on openSUSE
+/etc/apk/keys/<origin>.rsa.pub          # plus a line in /etc/apk/repositories
 ```
 
 When a source already points at the repository URL, under any name, the
@@ -165,15 +165,15 @@ paths. yesb packages it as the deb, RPM, and tar of each platform.
 
 ```dockerfile
 FROM scratch
-COPY --from=build /src/target/release/myapp /usr/bin/myapp
-COPY --chmod=0755 packaging/myapp-helper /usr/bin/
-COPY packaging/myapp.desktop /usr/share/applications/
-COPY share/ /usr/share/myapp/
+COPY --from=build /src/target/release/<app_name> /usr/bin/<app_name>
+COPY --chmod=0755 packaging/<app_name>-helper /usr/bin/
+COPY packaging/<app_name>.desktop /usr/share/applications/
+COPY share/ /usr/share/<app_name>/
 ```
 
 - Files keep their modes. Everything is owned by `root:root`.
 - RPMs own the directories named after the package, such as
-  `/usr/share/myapp`, and empty directories.
+  `/usr/share/<app_name>`, and empty directories.
 
 | Path | deb | RPM |
 |---|---|---|
@@ -194,9 +194,9 @@ environment. yesb builds the stage named `appimage` when a destination uses an
 
 ```dockerfile
 FROM scratch AS files
-COPY --from=build /app/myapp /usr/bin/myapp
-COPY packaging/myapp.desktop /usr/share/applications/
-COPY packaging/myapp.png /usr/share/icons/hicolor/256x256/apps/
+COPY --from=build /app/<app_name> /usr/bin/<app_name>
+COPY packaging/<app_name>.desktop /usr/share/applications/
+COPY packaging/<app_name>.png /usr/share/icons/hicolor/256x256/apps/
 
 # needs python3, ldd, glib-compile-schemas, mksquashfs,
 # and /usr/local/share/appimage-runtime
@@ -213,9 +213,9 @@ FROM files
 
 ```toml
 [appimage]
-binary = "/usr/bin/myapp"       # default: /usr/bin/<project.id>
-icon = "/usr/share/icons/hicolor/256x256/apps/myapp.png"
-desktop = "/usr/share/applications/myapp.desktop"
+binary = "/usr/bin/<app_name>"  # default: /usr/bin/<project.id>
+icon = "/usr/share/icons/hicolor/256x256/apps/<app_name>.png"
+desktop = "/usr/share/applications/<app_name>.desktop"
 ```
 
 ## Lint
@@ -234,8 +234,8 @@ that matches nothing also fails.
 
 ```toml
 [deb]
-helper_image = "docker.io/yourorg/yesb-apt-helper@sha256:<digest>"  # default: yesb's image
-package_name = "myapp"          # default: project.id
+helper_image = "docker.io/<owner>/yesb-apt-helper@sha256:<digest>"  # default: yesb's image
+package_name = "<app_name>"     # default: project.id
 section = "utils"               # default
 priority = "optional"           # default
 depends = ["libexample1 (>= 1.2) | other"]
@@ -245,8 +245,8 @@ recommends = ["less"]           # also suggests, conflicts, breaks, provides, re
 postinst = "packaging/postinst"
 
 [rpm]
-helper_image = "docker.io/yourorg/yesb-rpm-helper@sha256:<digest>"  # default: yesb's image
-package_name = "myapp"          # default: project.id
+helper_image = "docker.io/<owner>/yesb-rpm-helper@sha256:<digest>"  # default: yesb's image
+package_name = "<app_name>"     # default: project.id
 release = "1"                   # default
 requires = ["example-libs >= 1.2"]
 recommends = ["less"]           # also suggests, conflicts, provides, obsoletes
@@ -271,10 +271,10 @@ use your own build, pinned by digest. See the README.
 
 ```toml
 [apk]
-package_name = "myapp"          # default: project.id
+package_name = "<app_name>"     # default: project.id
 release = "0"                   # default; the -r0 in 1.2.3-r0
 stage = "alpine"                # default: the Dockerfile's last stage
-depends = ["libxkbcommon"]      # Alpine package names
+depends = ["ca-certificates"]   # Alpine package names
 ```
 
 Alpine has musl, not glibc. `yesb build` refuses an apk whose binaries need
@@ -286,7 +286,7 @@ FROM alpine:3.22 AS musl-build
 RUN apk add build-base && make
 
 FROM scratch AS alpine
-COPY --from=musl-build /src/myapp /usr/bin/myapp
+COPY --from=musl-build /src/<app_name> /usr/bin/<app_name>
 ```
 
 `yesb build` signs apks with the unencrypted RSA key in
@@ -305,8 +305,8 @@ followed by digits. apk rejects others.
 [hosting]
 public_base_url = "https://packages.example.com"
 release_prefix = "releases"     # default
-origin = "myapp"                # repository name; default: project.id
-label = "My App"                # default: project.name, else project.id
+origin = "<origin>"             # repository name; default: project.id
+label = "<display_name>"        # default: project.name, else project.id
 
 [hosting.apt]                   # turns on the apt target; requires [deb]
 prefix = "apt"                  # default
@@ -330,15 +330,15 @@ Each repository holds the signing key as `pubkey.asc` and `pubkey.gpg`, with
 the same armored contents. The RPM repository also holds `<origin>.repo`:
 
 ```sh
-sudo dnf config-manager addrepo --from-repofile=https://packages.example.com/rpm/myapp.repo
+sudo dnf config-manager addrepo --from-repofile=https://packages.example.com/rpm/<origin>.repo
 ```
 
 The Alpine repository holds its key as `<origin>.rsa.pub`:
 
 ```sh
-wget -O /etc/apk/keys/myapp.rsa.pub https://packages.example.com/alpine/myapp.rsa.pub
+wget -O /etc/apk/keys/<origin>.rsa.pub https://packages.example.com/alpine/<origin>.rsa.pub
 echo https://packages.example.com/alpine >> /etc/apk/repositories
-apk add myapp                    # or myapp=1.2.3-r0
+apk add <app_name>               # or <app_name>=1.2.3-r0
 ```
 
 | `history` | Lists | Old packages come from |
@@ -356,7 +356,7 @@ apk add myapp                    # or myapp=1.2.3-r0
 
 ```nginx
 location /apt/pool/gh/ {
-    rewrite ^/apt/pool/gh/(.*)$ https://github.com/yourorg/myapp/releases/download/$1 redirect;
+    rewrite ^/apt/pool/gh/(.*)$ https://github.com/<owner>/<repo>/releases/download/$1 redirect;
 }
 ```
 
@@ -366,7 +366,7 @@ location /apt/pool/gh/ {
 
 ```toml
 [docker]
-image = "docker.io/yourorg/myapp"       # no tag or digest
+image = "docker.io/<owner>/<app_name>"  # no tag or digest
 dockerfile = "Dockerfile.runtime"       # default
 context = "."                           # default
 platforms = ["linux/amd64", "linux/arm64"]  # default: [build].platforms
@@ -384,22 +384,22 @@ first.
 
 ```toml
 [aur]
-srcinfo_helper_image = "docker.io/yourorg/yesb-aur-helper@sha256:<digest>"  # default: yesb's image
+srcinfo_helper_image = "docker.io/<owner>/yesb-aur-helper@sha256:<digest>"  # default: yesb's image
 maintainer = "Your Name <you@example.com>"  # default: project.maintainer
 
-[aur.source]                    # package myapp, built from the release tag
+[aur.source]                    # package <app_name>, built from the release tag
 recipe = "packaging/PKGBUILD"
-name = "myapp"                  # default: project.id
+name = "<app_name>"             # default: project.id
 
-[aur.git]                       # package myapp-git, built from the latest commit
+[aur.git]                       # package <app_name>-git, built from the latest commit
 recipe = "packaging/PKGBUILD.git"
-name = "myapp-git"              # default: <source name>-git
+name = "<app_name>-git"         # default: <source name>-git
 
-[aur.bin]                       # package myapp-bin, generated from tar.amd64 and tar.arm64
-name = "myapp-bin"              # default: <source name>-bin
+[aur.bin]                       # package <app_name>-bin, generated from tar.amd64 and tar.arm64
+name = "<app_name>-bin"         # default: <source name>-bin
 depends = ["example-lib"]
-provides = ["myapp={version}"]  # replaces the default
-conflicts = ["myapp", "old-app"] # replaces the default
+provides = ["<app_name>={version}"]  # replaces the default
+conflicts = ["<app_name>", "old-app"] # replaces the default
 ```
 
 Each table turns on its package. `yesb publish aur` pushes only changed
@@ -415,12 +415,12 @@ yesb sets its `pkgver` for each release. For pre-releases, set `_version=` in
 the recipe and pin `#tag=v${_version}`. yesb sets `_version` to the version
 with its `-`.
 
-`myapp-git` and `myapp-bin` must provide and conflict with `myapp`. A
+`<app_name>-git` and `<app_name>-bin` must provide and conflict with `<app_name>`. A
 generated recipe has:
 
 ```sh
-provides=("myapp=${pkgver}")
-conflicts=('myapp')
+provides=("<app_name>=${pkgver}")
+conflicts=('<app_name>')
 ```
 
 Write the same lines in your `-git` recipe, with double quotes so `${pkgver}`
@@ -433,14 +433,14 @@ check off.
 
 ```toml
 [homebrew]
-tap = "yourorg/tap"
-remote = "git@github.com:yourorg/homebrew-tap.git"  # default for a GitHub tap
+tap = "<owner>/tap"
+remote = "git@github.com:<owner>/homebrew-tap.git"  # default for a GitHub tap
 branch = "main"                 # default
-formula = "myapp"
-binary = "myapp"                # default: project.id; installed into bin
+formula = "<app_name>"
+binary = "<app_name>"           # default: project.id; installed into bin
 
 [[homebrew.assets]]                # macOS only
-source = "share/man/man1/myapp.1"   # path in the archive
+source = "share/man/man1/<app_name>.1"  # path in the archive
 destination = "man1"                # Homebrew install method, such as man1, share, include
 
 [homebrew.archives]             # artifact IDs; list macOS, Linux, or both
@@ -459,4 +459,4 @@ man pages and completions need no `assets`. On macOS, it installs `binary`
 and each asset.
 
 `yesb publish homebrew` computes checksums locally, writes
-`Formula/myapp.rb`, and pushes the tap. It uploads nothing.
+`Formula/<app_name>.rb`, and pushes the tap. It uploads nothing.

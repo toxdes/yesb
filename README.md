@@ -20,7 +20,7 @@ A written `release.toml`:
 yesb = "0.1.0"
 
 [project]
-id = "myapp"
+id = "<app_name>"
 description = "A short package description"
 version_file = "VERSION"
 maintainer = "Your Name <you@example.com>"
@@ -45,7 +45,7 @@ paths:
 
 ```dockerfile
 FROM scratch
-COPY --from=app /app/myapp /usr/bin/myapp
+COPY --from=app /app/<app_name> /usr/bin/<app_name>
 ```
 
 Release:
@@ -78,8 +78,8 @@ Every key is in the [`release.toml` reference](skills/yesb/references/release-to
 | `rpm` | `[hosting.rpm]` | a signed RPM repository |
 | `apk` | `[hosting.apk]` | a signed Alpine repository |
 | `docker` | `[docker]` | `<image>:<version>` |
-| `aur` | `[aur]` | `myapp`, `myapp-git`, `myapp-bin` recipes |
-| `homebrew` | `[homebrew]` | `Formula/myapp.rb` |
+| `aur` | `[aur]` | `<app_name>`, `<app_name>-git`, `<app_name>-bin` recipes |
+| `homebrew` | `[homebrew]` | `Formula/<app_name>.rb` |
 
 Published files never change. To publish again, bump the version.
 
@@ -96,7 +96,7 @@ history = "github"                     # or "direct"
 
 ```nginx
 location /apt/pool/gh/ {
-    rewrite ^/apt/pool/gh/(.*)$ https://github.com/yourorg/myapp/releases/download/$1 redirect;
+    rewrite ^/apt/pool/gh/(.*)$ https://github.com/<owner>/<repo>/releases/download/$1 redirect;
 }
 ```
 
@@ -109,8 +109,8 @@ location /apt/pool/gh/ {
 Serve `dist/install` from your site, then:
 
 ```sh
-curl -fsSL https://myapp.example.com/install | sh
-curl -fsSL https://myapp.example.com/install | MYAPP_VERSION=1.2.3 sh
+curl -fsSL https://example.com/install | sh
+curl -fsSL https://example.com/install | MYAPP_VERSION=1.2.3 sh
 ```
 
 It uses the APT repo, then the RPM repo (dnf, yum, or zypper), then
@@ -135,7 +135,7 @@ To use your own image, build it from the same yesb version and set
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 --push \
-    -f docker/apt-helper.Dockerfile -t docker.io/yourorg/yesb-apt-helper:2.0.0 .
+    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:2.0.0 .
 ```
 
 The same applies to `rpm-helper` and `aur-helper`. yesb refuses an apt or rpm

@@ -27,7 +27,7 @@ depends = ["so:libc.musl-x86_64.so.1"]
 
 [hosting]
 public_base_url = "https://packages.example.com"
-origin = "toxdes"
+origin = "repo_origin"
 
 [hosting.apk]
 """
@@ -77,7 +77,7 @@ class ApkTests(unittest.TestCase):
 
         streams = apk.gzip_streams(package)
         name, signature, control = apk.package_signature(package)
-        self.assertEqual((len(streams), name), (3, "toxdes.rsa.pub"))
+        self.assertEqual((len(streams), name), (3, "repo_origin.rsa.pub"))
         self.assertTrue(signer.verify(signature, control))
         for _, raw in streams[:2]:
             self.assertNotEqual(raw[-512:], b"\0" * 512, "signature and control tars must be cut")
@@ -110,23 +110,23 @@ class ApkTests(unittest.TestCase):
         index = bucket.objects["alpine/x86_64/APKINDEX.tar.gz"]
         streams = apk.gzip_streams(index)
         with tarfile.open(fileobj=io.BytesIO(streams[0][1])) as archive:
-            signature = archive.extractfile(".SIGN.RSA256.toxdes.rsa.pub").read()
+            signature = archive.extractfile(".SIGN.RSA256.repo_origin.rsa.pub").read()
         self.assertTrue(signer.verify(signature, streams[1][0]))
         versions = [(fields["P"], fields["V"]) for _, fields in apk.read_index(index)]
         self.assertEqual(versions, [("example", "1.1.0-r0"), ("other", "5.0.0-r0")])
         self.assertNotIn("alpine/x86_64/example-1.0.0-r0.apk", bucket.objects)
         self.assertIn("alpine/x86_64/other-5.0.0-r0.apk", bucket.objects)
-        self.assertEqual(bucket.objects["alpine/toxdes.rsa.pub"], signer.public_key)
+        self.assertEqual(bucket.objects["alpine/repo_origin.rsa.pub"], signer.public_key)
 
     def test_unsigned_packages_and_another_origin_block_publishing(self):
-        bucket = MemoryBucket({"alpine/someone.rsa.pub": b"key"})
+        bucket = MemoryBucket({"alpine/other_origin.rsa.pub": b"key"})
         with patch.dict(os.environ, {apk.KEY_ENV: ""}):
             config, _ = self.build(Project(self, APK_PROJECT))
 
         plan = publisher.plan(Context(config, self.tmp, bucket=bucket))
 
         self.assertEqual(len(plan.blockers), 2)
-        self.assertIn("this repository's [hosting] origin is 'someone', not 'toxdes'", plan.blockers[0])
+        self.assertIn("this repository's [hosting] origin is 'other_origin', not 'repo_origin'", plan.blockers[0])
         self.assertIn("not signed by APK_PRIVATE_KEY_FILE", plan.blockers[1])
 
     def test_glibc_binaries_are_found(self):
@@ -152,7 +152,7 @@ class ApkTests(unittest.TestCase):
         text = install.script(config)
         self.assertEqual(install.methods(config), ["apk"])
         self.assertIn("APK_URL=https://packages.example.com/alpine\n", text)
-        self.assertIn("APK_KEY=toxdes.rsa.pub\n", text)
+        self.assertIn("APK_KEY=repo_origin.rsa.pub\n", text)
         function = text[text.index("apk_version() {"):]
         function = function[:function.index("\n}\n") + 3]
         result = subprocess.run(

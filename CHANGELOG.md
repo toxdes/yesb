@@ -15,8 +15,8 @@
 - yesb refuses an apt or rpm helper image whose helper code differs from its own. Delete `helper_image` and `srcinfo_helper_image` to use the images each yesb version names.
 - `yesb build` signs RPMs. Set `GPG_KEY_ID` for the build.
 - `[deb].architectures` and `[hosting.signing]` are removed.
-- `tar.<arch>` files are named `<id>_<version>_linux_<arch>.tar.gz`. Update links to the old names.
-- AppImages are named `<id>-<version>-x86_64.AppImage` and `-aarch64.AppImage`. Update links to the old names.
+- `tar.<arch>` files are named `<project.id>_<version>_linux_<arch>.tar.gz`. Update links to the old names.
+- AppImages are named `<project.id>-<version>-x86_64.AppImage` and `-aarch64.AppImage`. Update links to the old names.
 - `[hosting.apt]` `origin` and `label` moved to `[hosting]`. They now name the RPM repository too.
 - `cf_purge_cache.py` is removed, with no replacement. Repository indexes and `.latest` files are uploaded with `Cache-Control: no-cache`, so a publish needs no purge. Delete `CF_API_TOKEN`, `CF_ZONE_ID`, `CF_BROWSER_TTL`, and `CF_EDGE_TTL`.
 - `[hosting.aur]` is removed. Move `maintainer` to `[aur]`, or drop it when it equals `[project].maintainer`. Delete `host` and `ssh_user`.

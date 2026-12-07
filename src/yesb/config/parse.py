@@ -295,7 +295,7 @@ class _Parser:
         )
 
     def package_path(self, table, name, default):
-        """An absolute path inside the package, such as /usr/bin/myapp."""
+        """An absolute path inside the package, such as /usr/bin/<app_name>."""
         value = table.str(name, default)
         if isinstance(value, str):
             path = PurePosixPath(value)

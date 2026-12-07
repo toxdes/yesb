@@ -40,7 +40,7 @@ Pick the task:
    | rpm, Fedora, RHEL | `rpm` | same bucket and URL |
    | Alpine | `apk` | same bucket and URL; static or musl binaries |
    | AUR | `aur` plus `github` or `direct` | AUR account with an SSH key |
-   | Homebrew | `homebrew` plus `github` or `direct` | tap `owner/name`; a macOS build for macOS users |
+   | Homebrew | `homebrew` plus `github` or `direct` | tap `<owner>/tap`; a macOS build for macOS users |
    | GitHub releases | `github` | none; the remote names the repository |
    | direct downloads | `direct` | bucket and URL |
    | Docker | `docker` | image name, `Dockerfile.runtime` |
@@ -53,7 +53,7 @@ Pick the task:
 
    ```sh
    uvx yesb@latest init --yes --targets apt,rpm,aur,github --platforms amd64,arm64 \
-       --packages-url https://packages.example.com --stage build --binary /app/myapp
+       --packages-url https://packages.example.com --stage build --binary /app/<app_name>
    ```
 
    `--stage` and `--binary` make init end the Dockerfile with the install
@@ -66,17 +66,17 @@ Pick the task:
 
      ```dockerfile
      FROM scratch
-     COPY --from=build /app/myapp /usr/bin/myapp
-     COPY packaging/myapp.1 /usr/share/man/man1/
+     COPY --from=build /app/<app_name> /usr/bin/<app_name>
+     COPY packaging/<app_name>.1 /usr/share/man/man1/
      ```
 
    - `[deb].depends`: the Debian package of each `NEEDED` library. RPMs find
      libraries themselves. A static binary needs none.
    - `[apk]` only for static or musl binaries. For glibc binaries, add a musl
      build stage and set `[apk] stage`.
-   - AUR `myapp` and `myapp-git` recipes are the project's own PKGBUILDs:
+   - AUR `<app_name>` and `<app_name>-git` recipes are the project's own PKGBUILDs:
      `[aur.source] recipe` and `[aur.git] recipe`. `[aur.bin]` generates
-     `myapp-bin`.
+     `<app_name>-bin`.
    - Homebrew: set `[artifacts.macos] source` to the archive the macOS build
      writes, so `yesb build` copies it.
 
@@ -84,7 +84,7 @@ Pick the task:
    keys:
 
    ```sh
-   gpg --quick-gen-key "My App <releases@example.com>" rsa4096 sign never  # apt, rpm
+   gpg --quick-gen-key "<display_name> <releases@example.com>" rsa4096 sign never  # apt, rpm
    openssl genrsa -out apk.rsa 4096                                        # apk
    ```
 

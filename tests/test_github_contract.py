@@ -1,6 +1,6 @@
 """The GitHub client against a real sandbox repository.
 
-Opt in with YESB_TEST_GITHUB_REPO=owner/name and GH_TOKEN or GITHUB_TOKEN.
+Opt in with YESB_TEST_GITHUB_REPO=<owner>/<repo> and GH_TOKEN or GITHUB_TOKEN.
 Creates a release with a unique tag at the default branch, then deletes both.
 """
 

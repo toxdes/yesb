@@ -355,12 +355,12 @@ class HomebrewTests(unittest.TestCase):
 class RepositoryTests(unittest.TestCase):
     def test_apt_merge_keeps_other_projects_and_only_the_current_version(self):
         existing = (
-            "Package: vylk\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/v/vylk_2.9.0_amd64.deb\n\n"
+            "Package: example\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/e/example_2.9.0_amd64.deb\n\n"
             "Package: other\nVersion: 2.0.0\nArchitecture: amd64\nFilename: pool/o/other_2.0.0_amd64.deb\n"
         )
-        current = "Package: vylk\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/v/vylk_3.0.0_amd64.deb\n"
+        current = "Package: example\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/e/example_3.0.0_amd64.deb\n"
 
-        merged = merge_packages(existing, current, "vylk")
+        merged = merge_packages(existing, current, "example")
 
         self.assertIn("Version: 3.0.0", merged)
         self.assertNotIn("Version: 2.9.0", merged)
@@ -368,13 +368,13 @@ class RepositoryTests(unittest.TestCase):
 
 
     def test_apt_merge_adds_history_entries_of_the_project(self):
-        current = "Package: vylk\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/v/vylk_3.0.0_amd64.deb\n"
-        history = "Package: vylk\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/gh/v2.9.0/vylk_2.9.0_amd64.deb\n"
+        current = "Package: example\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/e/example_3.0.0_amd64.deb\n"
+        history = "Package: example\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/gh/v2.9.0/example_2.9.0_amd64.deb\n"
 
-        merged = merge_packages("", current, "vylk", history)
+        merged = merge_packages("", current, "example", history)
 
         self.assertIn("Version: 3.0.0", merged)
-        self.assertIn("Filename: pool/gh/v2.9.0/vylk_2.9.0_amd64.deb", merged)
+        self.assertIn("Filename: pool/gh/v2.9.0/example_2.9.0_amd64.deb", merged)
 
 
 HISTORY = f"""description = "An example"
@@ -498,8 +498,8 @@ helper_image = "example/rpm@sha256:{"a" * 64}"
 
 [hosting]
 public_base_url = "https://packages.example.com"
-origin = "toxdes"
-label = "Toxdes"
+origin = "repo_origin"
+label = "repo_label"
 
 [hosting.apt]
 [hosting.rpm]
@@ -518,20 +518,20 @@ class SharedRepositoryTests(unittest.TestCase):
         return target.plan(context)
 
     def test_apt_blocks_a_different_origin_or_label(self):
-        release = b"Origin: toxdes\nLabel: Other\nSuite: stable\n"
+        release = b"Origin: repo_origin\nLabel: Other\nSuite: stable\n"
 
         plan = self.plan(apt, {"apt/dists/stable/Release": release})
 
         self.assertEqual(len(plan.blockers), 1)
-        self.assertIn("published Label is 'Other', not 'Toxdes'", plan.blockers[0])
+        self.assertIn("published Label is 'Other', not 'repo_label'", plan.blockers[0])
 
     def test_rpm_blocks_a_repo_file_of_another_origin(self):
-        plan = self.plan(rpm, {"rpm/mousr.repo": b"[mousr]\n"})
+        plan = self.plan(rpm, {"rpm/other_origin.repo": b"[other_origin]\n"})
 
         self.assertEqual(
             plan.blockers,
             [
-                "rpm/mousr.repo exists, so this repository's [hosting] origin is 'mousr', not 'toxdes'; "
+                "rpm/other_origin.repo exists, so this repository's [hosting] origin is 'other_origin', not 'repo_origin'; "
                 "projects sharing a repository must use the same origin"
             ],
         )
@@ -541,7 +541,7 @@ class SharedRepositoryTests(unittest.TestCase):
 
         self.assertEqual(
             rpm.repo_file(config, signed=True),
-            "[toxdes]\nname=Toxdes\nbaseurl=https://packages.example.com/rpm\nenabled=1\n"
+            "[repo_origin]\nname=repo_label\nbaseurl=https://packages.example.com/rpm\nenabled=1\n"
             "gpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://packages.example.com/rpm/pubkey.asc\n",
         )
         self.assertIn("gpgcheck=0\n", rpm.repo_file(config, signed=False))

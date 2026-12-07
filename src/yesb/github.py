@@ -26,7 +26,7 @@ class _Reader:
 
 
 class GitHub:
-    """Releases of one repository, given as owner/name."""
+    """Releases of one repository, given as <owner>/<repo>."""
 
     def __init__(self, repository, token):
         self.repository = repository

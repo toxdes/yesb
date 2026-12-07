@@ -55,9 +55,9 @@ QUESTIONS = (
     Question("targets", "Publish to", "comma-separated: " + ",".join(key for key, _ in TARGETS)),
     Question("platforms", "Platforms", "comma-separated: amd64,arm64"),
     Question("packages_url", "Packages URL (apt, rpm, apk, direct)", "https:// URL that serves the bucket"),
-    Question("github", "GitHub repository", "owner/name"),
-    Question("tap", "Homebrew tap", "owner/name"),
-    Question("image", "Docker image", "such as docker.io/owner/app, no tag"),
+    Question("github", "GitHub repository", "<owner>/<repo>"),
+    Question("tap", "Homebrew tap", "<owner>/tap"),
+    Question("image", "Docker image", "such as docker.io/<owner>/<app_name>, no tag"),
     Question("stage", "Dockerfile stage that builds the app", "stage name"),
     Question("binary", "Binary path in that stage", "absolute path"),
 )
@@ -233,11 +233,11 @@ def problem(key, value, answers, root):
         if "aur" in answers.get("targets", ()) and set(value) != {"amd64", "arm64"}:
             return "the AUR -bin package needs amd64 and arm64"
     if key == "github" and not GITHUB_REPOSITORY.fullmatch(value):
-        return "use owner/name"
+        return "use <owner>/<repo>"
     if key == "tap" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
-        return "use owner/name"
+        return "use <owner>/tap"
     if key == "image" and (not DOCKER_IMAGE.fullmatch(value) or ":" in value.rsplit("/", 1)[-1]):
-        return "use an image name without a tag, such as docker.io/owner/app"
+        return "use an image name without a tag, such as docker.io/<owner>/<app_name>"
     if key == "binary" and not value.startswith("/"):
         return "use the absolute path inside the stage"
     return None
