@@ -90,9 +90,12 @@ def release_archives(config):
     }
 
 
+HOST = "aur.archlinux.org"
+
+
 def recipe(config, kind):
     """Render a project-owned PKGBUILD with this release's static pkgver."""
-    template = config.aur.source_pkgbuild if kind == "source" else config.aur.git_pkgbuild
+    template = config.aur.source if kind == "source" else config.aur.git
     pkgbuild = template.read_text()
     if kind == "source" and re.search(r"^\s*(?:function\s+)?pkgver\s*(?:\(\s*\))?\s*\{", pkgbuild, re.MULTILINE):
         raise RuntimeError(f"{template}: stable source recipes must not define pkgver()")
@@ -130,10 +133,10 @@ def binary_recipe(config, archives, maintainer):
 
 def package_update(context, package_name, pkgbuild):
     """Plan one AUR repository update: clone it, render .SRCINFO, compare."""
-    config, aur, hosting = context.config, context.config.aur, context.config.hosting.aur
+    config, aur = context.config, context.config.aur
     version = config.project.version
     checkout = context.workdir / package_name
-    run(["git", "clone", "--quiet", "--", f"{hosting.ssh_user}@{hosting.host}:{package_name}.git", str(checkout)])
+    run(["git", "clone", "--quiet", "--", f"aur@{HOST}:{package_name}.git", str(checkout)])
     staged = context.workdir / f"{package_name}.staged"
     staged.mkdir()
     pkgbuild = pkgbuild.rstrip("\n") + "\n"
@@ -150,7 +153,7 @@ def package_update(context, package_name, pkgbuild):
         change = Change.KEEP if same else Change.CHANGE
         old = re.search(r"^\s*pkgver = (\S+)", current[".SRCINFO"] or "", re.MULTILINE)
         label = f"{package_name} {old.group(1) if old else '(none)'} -> {version}"
-    return GitPush(label, checkout, "master", files, f"Release {version}", change, author=hosting.maintainer)
+    return GitPush(label, checkout, "master", files, f"Release {version}", change, author=aur.maintainer)
 
 
 def lock_key(config):
@@ -161,9 +164,9 @@ def plan(context):
     config, aur = context.config, context.config.aur
     if aur is None:
         raise RuntimeError("aur: add an [aur] section")
-    maintainer = config.hosting.aur.maintainer
+    maintainer = aur.maintainer
     if not maintainer:
-        raise RuntimeError("hosting.aur.maintainer: required (defaults to project.maintainer)")
+        raise RuntimeError("aur.maintainer: required (defaults to project.maintainer)")
     check_tools("git", "ssh", "docker")
     result = Plan("aur")
     result.actions += [package_update(context, name, pkgbuild) for name, pkgbuild in recipes(config, maintainer)]
@@ -174,9 +177,9 @@ def recipes(config, maintainer):
     """Return (package name, PKGBUILD) for every configured AUR package."""
     aur = config.aur
     rendered = []
-    if aur.source_pkgbuild:
+    if aur.source:
         rendered.append((aur.package_name, recipe(config, "source")))
-    if aur.git_pkgbuild:
+    if aur.git:
         rendered.append((aur.git_package, recipe(config, "git")))
     if aur.binary:
         rendered.append((aur.binary_package, binary_recipe(config, release_archives(config), maintainer)))

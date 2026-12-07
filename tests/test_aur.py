@@ -82,7 +82,7 @@ class AurRecipeTests(unittest.TestCase):
 
     def test_git_recipe_gets_static_pkgver_and_template_is_untouched(self):
         original = 'pkgname=example-git\npkgver=0.1\nprovides=("example=${pkgver}")\nconflicts=(example)\n'
-        project = Project(self, AUR + 'git_pkgbuild = "PKGBUILD"\n', files={"PKGBUILD": original})
+        project = Project(self, AUR + 'git = "PKGBUILD"\n', files={"PKGBUILD": original})
 
         pkgbuild = recipe(project.config(), "git")
 
@@ -91,7 +91,7 @@ class AurRecipeTests(unittest.TestCase):
 
     def test_stable_source_recipe_pins_the_release_tag(self):
         original = 'pkgname=example\npkgver=0.1\nsource=("git+https://example.com/example.git#tag=v${pkgver}")\n'
-        project = Project(self, AUR + 'source_pkgbuild = "PKGBUILD.source"\n', files={"PKGBUILD.source": original})
+        project = Project(self, AUR + 'source = "PKGBUILD.source"\n', files={"PKGBUILD.source": original})
 
         self.assertEqual(
             sourced(recipe(project.config(), "source"), "source"), ["git+https://example.com/example.git#tag=v1.2.3"]
@@ -100,7 +100,7 @@ class AurRecipeTests(unittest.TestCase):
     def test_stable_source_rejects_a_moving_version_function(self):
         project = Project(
             self,
-            AUR + 'source_pkgbuild = "PKGBUILD.source"\n',
+            AUR + 'source = "PKGBUILD.source"\n',
             files={"PKGBUILD.source": "pkgver=1.2.3\npkgver() { echo moving; }\n"},
         )
         with self.assertRaisesRegex(RuntimeError, "must not define pkgver"):
@@ -108,8 +108,23 @@ class AurRecipeTests(unittest.TestCase):
 
     def test_missing_template_is_a_config_error(self):
         with self.assertRaises(ConfigError) as caught:
-            Project(self, AUR + 'source_pkgbuild = "missing"\n').config()
-        self.assertIn("aur.source_pkgbuild: not a file", caught.exception.problems[0])
+            Project(self, AUR + 'source = "missing"\n').config()
+        self.assertIn("aur.source: not a file", caught.exception.problems[0])
+
+    def test_old_keys_name_their_replacement(self):
+        toml = AUR + 'source_pkgbuild = "x"\n\n[hosting.aur]\nmaintainer = "x"\n'
+        with self.assertRaises(ConfigError) as caught:
+            Project(self, toml).config()
+        self.assertEqual(
+            caught.exception.problems,
+            [
+                "hosting.aur: removed: move maintainer to [aur]; host and ssh_user are fixed",
+                "aur.source_pkgbuild: renamed to source",
+            ],
+        )
+
+    def test_maintainer_defaults_to_the_project(self):
+        self.assertEqual(Project(self, AUR).config().aur.maintainer, "Maintainer <maintainer@example.com>")
 
 
 class NoBucket:
@@ -124,7 +139,7 @@ class AurPlanTests(unittest.TestCase):
         self.workdir = Path(directory.name)
         self.project = Project(
             self,
-            AUR + 'git_pkgbuild = "PKGBUILD.git"\n',
+            AUR + 'git = "PKGBUILD.git"\n',
             files={"PKGBUILD.git": "pkgname=example-git\npkgver=0.1\n"},
         )
 

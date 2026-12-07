@@ -20,6 +20,8 @@
 - AppImages are named `<id>-<version>-x86_64.AppImage` and `-aarch64.AppImage`. Update links to the old names.
 - `[hosting.apt]` `origin` and `label` moved to `[hosting]`. They now name the RPM repository too.
 - `CF_API_TOKEN`, `CF_ZONE_ID`, `CF_BROWSER_TTL`, and `CF_EDGE_TTL` are `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_BROWSER_TTL`, and `CLOUDFLARE_EDGE_TTL`.
+- `[hosting.aur]` is removed. Move `maintainer` to `[aur]`, or drop it when it equals `[project].maintainer`. Delete `host` and `ssh_user`.
+- `[aur]` `source_pkgbuild` is `source` and `git_pkgbuild` is `git`.
 - `R2_REGION` is `AWS_DEFAULT_REGION`. Storage also reads `AWS_PROFILE` and `~/.aws`, and `AWS_ENDPOINT_URL` is optional, so AWS S3 works without it.
 
 ### Added

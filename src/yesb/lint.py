@@ -79,7 +79,7 @@ def lint(config):
     if config.aur:
         tools.add(NAMCAP.tool)
         with tempfile.TemporaryDirectory(prefix="yesb-lint-aur-") as workdir:
-            for name, pkgbuild in aur.recipes(config, config.hosting.aur.maintainer):
+            for name, pkgbuild in aur.recipes(config, config.aur.maintainer):
                 path = Path(workdir) / name / "PKGBUILD"
                 path.parent.mkdir()
                 path.write_text(pkgbuild)

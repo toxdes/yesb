@@ -300,16 +300,12 @@ first.
 ## AUR
 
 ```toml
-[hosting.aur]
-host = "aur.archlinux.org"      # default
-ssh_user = "aur"                # default
-maintainer = "Your Name <you@example.com>"
-
 [aur]
 srcinfo_helper_image = "docker.io/yourorg/yesb-aur-helper@sha256:<digest>"  # required
+maintainer = "Your Name <you@example.com>"  # default: project.maintainer
 package_name = "myapp"          # default: project.id
-source_pkgbuild = "packaging/PKGBUILD.source"
-git_pkgbuild = "packaging/PKGBUILD"
+source = "packaging/PKGBUILD"
+git = "packaging/PKGBUILD.git"
 git_package = "myapp-git"       # default: <project.id>-git
 binary_package = "myapp-bin"    # default: <project.id>-bin
 binary = true                   # default: false
@@ -320,13 +316,13 @@ conflicts = ["myapp", "old-app"] # replaces the default
 
 | Package | Set by | Recipe |
 |---|---|---|
-| `myapp` | `source_pkgbuild` | yours, built from the release tag |
-| `myapp-git` | `git_pkgbuild` | yours, built from the latest commit |
+| `myapp` | `source` | yours, built from the release tag |
+| `myapp-git` | `git` | yours, built from the latest commit |
 | `myapp-bin` | `binary = true` | generated, downloads `tar.amd64` and `tar.arm64` |
 
-`yesb publish aur` pushes only changed recipes.
+`yesb publish aur` pushes only changed recipes to `aur@aur.archlinux.org`.
 
-The `source_pkgbuild` recipe must:
+The `source` recipe must:
 
 - pin the tag, as in `#tag=v${pkgver}`
 - have no `pkgver()` function

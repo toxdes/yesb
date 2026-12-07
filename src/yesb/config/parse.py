@@ -21,7 +21,6 @@ from yesb.config.model import (
     Artifact,
     Asset,
     Aur,
-    AurHosting,
     Build,
     Config,
     Deb,
@@ -469,7 +468,9 @@ class _Parser:
                 apt.read.add(moved)
                 apt.fail(moved, f"moved to [hosting] {moved} = ...")
         rpm = table.table("rpm")
-        aur = table.table("aur") or _Table({}, "hosting.aur", self.problems)
+        if table.has("aur"):
+            table.read.add("aur")
+            table.fail("aur", "removed: move maintainer to [aur]; host and ssh_user are fixed")
         hosting = Hosting(
             public_base_url=url,
             origin=table.str("origin", project.id, pattern=SAFE_IDENTIFIER),
@@ -483,26 +484,26 @@ class _Parser:
                 history=_history(apt),
             ),
             rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm"), history=_history(rpm)),
-            aur=AurHosting(
-                host=aur.str("host", "aur.archlinux.org", pattern=re.compile(r"[A-Za-z0-9.-]+")),
-                ssh_user=aur.str("ssh_user", "aur", pattern=re.compile(r"[A-Za-z0-9_-]+")),
-                maintainer=aur.str("maintainer", project.maintainer),
-            ),
         )
-        for section in (apt, rpm, aur):
+        for section in (apt, rpm):
             if section is not None:
                 section.close()
         table.close()
         return hosting
 
     def aur(self, table, project):
+        for old, new in (("source_pkgbuild", "source"), ("git_pkgbuild", "git")):
+            if table.has(old):
+                table.read.add(old)
+                table.fail(old, f"renamed to {new}")
         aur = Aur(
             srcinfo_helper_image=self.helper_image(table, "srcinfo_helper_image", _REQUIRED),
+            maintainer=table.str("maintainer", project.maintainer),
             package_name=table.str("package_name", project.id, pattern=SAFE_IDENTIFIER),
             binary_package=table.str("binary_package", f"{project.id}-bin", pattern=SAFE_IDENTIFIER),
             git_package=table.str("git_package", f"{project.id}-git", pattern=SAFE_IDENTIFIER),
-            source_pkgbuild=self.path(table, "source_pkgbuild", None, kind="file"),
-            git_pkgbuild=self.path(table, "git_pkgbuild", None, kind="file"),
+            source=self.path(table, "source", None, kind="file"),
+            git=self.path(table, "git", None, kind="file"),
             binary=table.bool("binary", False),
             depends=table.str_list("depends"),
             provides=table.str_list("provides", None),

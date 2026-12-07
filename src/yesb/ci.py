@@ -6,6 +6,7 @@ import subprocess
 
 from yesb import __version__
 from yesb.config.model import Arch
+from yesb.publish import aur
 
 WORKFLOW = ".github/workflows/release.yml"
 UV_VERSION = "0.13.13"
@@ -22,7 +23,7 @@ def ssh_hosts(config):
     """Hosts that publishing pushes to over SSH."""
     hosts = []
     if config.aur:
-        hosts.append(config.hosting.aur.host)
+        hosts.append(aur.HOST)
     if config.homebrew:
         match = re.fullmatch(r"(?:ssh://)?[^@/]+@([^:/]+)[:/].*", config.homebrew.remote)
         if match:
@@ -92,7 +93,7 @@ def workflow(config, known_hosts):
         )
     if config.aur or config.homebrew:
         identity = re.fullmatch(
-            r"(.+?) *<([^<>]+)>", (config.aur and config.hosting.aur.maintainer) or config.project.maintainer or ""
+            r"(.+?) *<([^<>]+)>", (config.aur and config.aur.maintainer) or config.project.maintainer or ""
         )
         if identity is None:
             raise RuntimeError(

@@ -201,13 +201,6 @@ class RpmHosting:
 
 
 @dataclass(frozen=True)
-class AurHosting:
-    host: str
-    ssh_user: str
-    maintainer: str | None
-
-
-@dataclass(frozen=True)
 class Hosting:
     """origin and label name the APT and RPM repositories, which several projects may share."""
 
@@ -217,7 +210,6 @@ class Hosting:
     release_prefix: str
     apt: AptHosting | None
     rpm: RpmHosting | None
-    aur: AurHosting
 
 
 _RELATION_OPERATORS = {"provides": "=", "conflicts": "(?:>=|<=|=|>|<)"}
@@ -226,11 +218,12 @@ _RELATION_OPERATORS = {"provides": "=", "conflicts": "(?:>=|<=|=|>|<)"}
 @dataclass(frozen=True)
 class Aur:
     srcinfo_helper_image: str
+    maintainer: str | None
     package_name: str
     binary_package: str
     git_package: str
-    source_pkgbuild: Path | None
-    git_pkgbuild: Path | None
+    source: Path | None
+    git: Path | None
     binary: bool
     depends: tuple[str, ...]
     provides: tuple[str, ...] | None

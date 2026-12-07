@@ -305,8 +305,8 @@ def build(config):
         missing = [name for name in files if not (staging / name).is_file()]
         if missing:
             raise RuntimeError(f"build did not produce: {', '.join(missing)}")
-        if config.aur and config.aur.git_pkgbuild:
-            shutil.copy2(config.aur.git_pkgbuild, staging / config.aur.git_pkgbuild.name)
+        if config.aur and config.aur.git:
+            shutil.copy2(config.aur.git, staging / config.aur.git.name)
         write_checksums(staging, files)
         if config.install:
             (staging / "install").write_text(install.script(config))

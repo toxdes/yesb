@@ -48,5 +48,5 @@ reason = "greet is linked statically so one binary runs on every distribution"
 artifacts = ["tar.amd64"]
 
 [aur]
-git_pkgbuild = "packaging/PKGBUILD"
+git = "packaging/PKGBUILD"
 srcinfo_helper_image = "yesb-fixture/aur-helper@sha256:0000000000000000000000000000000000000000000000000000000000000000"
