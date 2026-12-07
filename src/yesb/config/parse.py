@@ -15,6 +15,8 @@ from yesb.config.model import (
     LINT_TOOLS,
     RPM_RELATIONS,
     RPM_SCRIPTS,
+    Apk,
+    ApkHosting,
     AptHosting,
     Arch,
     Artifact,
@@ -36,6 +38,7 @@ from yesb.config.model import (
     Project,
     Rpm,
     RpmHosting,
+    apk_version,
 )
 from yesb.helpers.images import DEFAULT_IMAGES
 from yesb.paths import safe_object_path
@@ -55,6 +58,8 @@ HOMEBREW_INSTALL_METHODS = frozenset(
 )
 _DEB_ALTERNATIVE = r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?(?: ?\((?:<<|<=|=|>=|>>) ?[A-Za-z0-9.+~:-]+\))?"
 DEB_RELATION = re.compile(rf"{_DEB_ALTERNATIVE}(?: ?\| ?{_DEB_ALTERNATIVE})*")
+APK_RELATION = re.compile(r"!?[A-Za-z0-9_][A-Za-z0-9_.+:/-]*(?:(?:<|<=|=|>=|>|~)[A-Za-z0-9._]+(?:-r[0-9]+)?)?")
+APK_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*-r[0-9]+")
 RPM_RELATION = re.compile(r"[A-Za-z0-9_/][A-Za-z0-9_.+()/:-]*(?: (?:<|<=|=|>=|>) [A-Za-z0-9._+~^:-]+)?")
 _INVALID = object()
 _REQUIRED = object()
@@ -357,16 +362,38 @@ class _Parser:
             helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["rpm"] or _REQUIRED),
         )
 
-    def artifacts(self, table, project, build, deb, rpm):
+    def apk(self, table, project):
+        apk = Apk(
+            package_name=table.str("package_name", project.id, pattern=re.compile(r"[a-z0-9][a-z0-9+_.-]*")),
+            release=table.str("release", "0", pattern=re.compile(r"[0-9]+")),
+            stage=table.str("stage", pattern=SAFE_IDENTIFIER),
+            depends=table.str_list("depends"),
+        )
+        if isinstance(apk.depends, tuple):
+            for value in apk.depends:
+                if not APK_RELATION.fullmatch(value):
+                    table.fail("depends", f"invalid package relation: {value!r}")
+        if isinstance(project.version, str) and isinstance(apk.release, str):
+            version = apk_version(project.version, apk.release)
+            if not APK_VERSION.fullmatch(version):
+                self.problems.append(
+                    f"apk: version {project.version!r} is {version!r} on Alpine, which apk rejects; "
+                    "use numbers and dots with an optional -alpha, -beta, -pre, or -rc suffix"
+                )
+        return apk
+
+    def artifacts(self, table, project, build, deb, rpm, apk):
         """Built packages under fixed IDs, plus [artifacts.<id>] files."""
         artifacts = {}
         version = project.version
-        names = (version, project.id, deb and deb.package_name, rpm and rpm.package_name, rpm and rpm.release)
+        names = (version, project.id, deb and deb.package_name, rpm and rpm.package_name, rpm and rpm.release,
+                 apk and apk.package_name, apk and apk.release)
         if not any(value is _INVALID for value in names):
             for arch in build.archs:
                 files = {
                     "deb": deb and f"{deb.package_name}_{version}_{arch.deb}.deb",
                     "rpm": rpm and f"{rpm.package_name}-{version.replace('-', '.')}-{rpm.release}.{arch.rpm}.rpm",
+                    "apk": apk and f"{apk.package_name}-{apk_version(version, apk.release)}.{arch.rpm}.apk",
                     "tar": f"{project.id}_{version}_linux_{arch.deb}.tar.gz",
                     "appimage": f"{project.id}-{version}-{arch.rpm}.AppImage",
                 }
@@ -467,6 +494,7 @@ class _Parser:
                 apt.read.add(moved)
                 apt.fail(moved, f"moved to [hosting] {moved} = ...")
         rpm = table.table("rpm")
+        apk = table.table("apk")
         if table.has("aur"):
             table.read.add("aur")
             table.fail("aur", "removed: move maintainer to [aur]; host and ssh_user are fixed")
@@ -483,8 +511,9 @@ class _Parser:
                 history=_history(apt),
             ),
             rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm"), history=_history(rpm)),
+            apk=apk and ApkHosting(prefix=self.object_prefix(apk, "prefix", "alpine"), history=_history(apk)),
         )
-        for section in (apt, rpm):
+        for section in (apt, rpm, apk):
             if section is not None:
                 section.close()
         table.close()
@@ -670,10 +699,11 @@ def parse_config(data, root, path="release.toml"):
     package = parser.package(top.table("package"), project.id)
     deb = section("deb", parser.deb, project.id)
     rpm = section("rpm", parser.rpm, project.id)
+    apk = section("apk", parser.apk, project)
     if top.has("release"):
         top.read.add("release")
         problems.append("release.artifacts: replaced by [artifacts.<id>] and [direct].artifacts")
-    artifacts = parser.artifacts(top.table("artifacts"), project, build, deb, rpm)
+    artifacts = parser.artifacts(top.table("artifacts"), project, build, deb, rpm, apk)
     direct = section("direct", parser.direct)
     github = section("github", parser.github, project)
     hosting = parser.hosting(top.table("hosting"), project)
@@ -687,12 +717,14 @@ def parse_config(data, root, path="release.toml"):
     install = section("install", lambda table: True) or False
     top.close()
     _check_references(problems, artifacts, {"direct": direct, "github": github}, downloads, aur, homebrew)
-    for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm")):
+    for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm"), ("apk", apk, "apk")):
         section = getattr(hosting, repository)
         if section is not None:
             if format_section is None:
                 problems.append(f"hosting.{repository}: requires [{format}]")
-            if section.history == "github":
+            if section.history == "github" and repository == "apk":
+                problems.append("hosting.apk.history: must be direct; github is supported for apt and rpm only")
+            elif section.history == "github":
                 key = f"hosting.{repository}.history"
                 if github is None:
                     problems.append(f"{key}: github requires a [github] section")
@@ -706,15 +738,17 @@ def parse_config(data, root, path="release.toml"):
 
     if install:
         tar = downloads and any(f"tar.{arch.deb}" in downloads.published for arch in build.archs)
-        if not (hosting.apt or hosting.rpm or tar):
-            problems.append("install: needs [hosting.apt], [hosting.rpm], or a tar.<arch> that [downloads].from publishes")
-        if (hosting.apt or hosting.rpm) and hosting.public_base_url is None:
-            problems.append("install: requires hosting.public_base_url for the apt and rpm repositories")
+        if not (hosting.apt or hosting.rpm or hosting.apk or tar):
+            problems.append(
+                "install: needs [hosting.apt], [hosting.rpm], [hosting.apk], or a tar.<arch> that [downloads].from publishes"
+            )
+        if (hosting.apt or hosting.rpm or hosting.apk) and hosting.public_base_url is None:
+            problems.append("install: requires hosting.public_base_url for the package repositories")
 
-    if deb or rpm:
+    if deb or rpm or apk:
         for name in ("description", "maintainer", "license"):
             if getattr(project, name) is None:
-                problems.append(f"project.{name}: required to build deb and rpm packages")
+                problems.append(f"project.{name}: required to build deb, rpm, and apk packages")
 
     if problems:
         raise ConfigError(path, problems)
@@ -725,6 +759,7 @@ def parse_config(data, root, path="release.toml"):
         package=package,
         deb=deb,
         rpm=rpm,
+        apk=apk,
         artifacts=artifacts,
         direct=direct,
         github=github,

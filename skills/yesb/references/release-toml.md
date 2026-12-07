@@ -40,9 +40,10 @@ Blank lines separate paragraphs."""
   | deb, rpm Version | `2.3.4~rc1` |
   | RPM file name | `myapp-2.3.4.rc1-1.x86_64.rpm` |
   | AUR `pkgver` | `2.3.4rc1` |
+  | apk `pkgver` | `2.3.4_rc1-r0` |
   | other file names, tags | `2.3.4-rc1` |
 
-- `[deb]` and `[rpm]` require `description`, `maintainer`, and `license`.
+- `[deb]`, `[rpm]`, and `[apk]` require `description`, `maintainer`, and `license`.
 - Package and AUR metadata use `homepage`, else `repository`.
 - Without `long_description`, debs have only the synopsis and RPMs repeat it.
 - Debs ship `/usr/share/doc/<package>/copyright` and `changelog.gz`. RPMs
@@ -74,6 +75,7 @@ yesb passes `VERSION` and `GIT_SHA` unless `[build.args]` sets them.
 |---|---|---|
 | `deb.<arch>` | `<deb.package_name>_<version>_<arch>.deb` | `[deb]` exists |
 | `rpm.<arch>` | `<rpm.package_name>-<version>-<release>.<x86_64 or aarch64>.rpm` | `[rpm]` exists |
+| `apk.<arch>` | `<apk.package_name>-<apk pkgver>.<x86_64 or aarch64>.apk` | `[apk]` exists |
 | `tar.<arch>` | `<project.id>_<version>_linux_<arch>.tar.gz` | a destination or recipe uses it |
 | `appimage.<arch>` | `<project.id>-<version>-<x86_64 or aarch64>.AppImage` | a destination uses it |
 
@@ -126,6 +128,7 @@ from = "direct"                 # or "github"; needed only when both exist
 |---|---|---|
 | `apt` | `[hosting.apt]`, `apt-get`, root, `sudo`, or `doas` | from the APT repo |
 | `rpm` | `[hosting.rpm]`, `dnf`, `yum`, or `zypper`, root, `sudo`, or `doas` | from the RPM repo |
+| `apk` | `[hosting.apk]`, `apk`, root, `sudo`, or `doas` | from the Alpine repo |
 | `tar` | `tar.<arch>` in `[downloads].from` | `usr/` from the tarball to `/usr/local`, or `~/.local` |
 
 ```sh
@@ -136,13 +139,14 @@ MYAPP_VERSION=1.2.3 install            # <PROJECT_ID>_VERSION; --version wins
 The script prints each command it runs as root. On openSUSE, `[rpm].requires`
 must use names openSUSE also has.
 
-The apt and rpm methods add the repository once, named after `[hosting]
-origin`. Projects sharing a repository share these files:
+The apt, rpm, and apk methods add the repository once, named after
+`[hosting] origin`. Projects sharing a repository share these files:
 
 ```text
 /etc/apt/keyrings/toxdes-archive-keyring.asc
 /etc/apt/sources.list.d/toxdes.sources
 /etc/yum.repos.d/toxdes.repo            # /etc/zypp/repos.d/ on openSUSE
+/etc/apk/keys/toxdes.rsa.pub            # plus a line in /etc/apk/repositories
 ```
 
 When a source already points at the repository URL, under any name, the
@@ -261,6 +265,38 @@ post = "packaging/post"
 Each yesb version names its own helper images. Set `helper_image` only to
 use your own build, pinned by digest. See the README.
 
+## Alpine
+
+```toml
+[apk]
+package_name = "myapp"          # default: project.id
+release = "0"                   # default; the -r0 in 1.2.3-r0
+stage = "alpine"                # default: the Dockerfile's last stage
+depends = ["libxkbcommon"]      # Alpine package names
+```
+
+Alpine has musl, not glibc. `yesb build` refuses an apk whose binaries need
+glibc. Static binaries work from the last stage. Otherwise build against musl
+and copy the installed files into their own stage:
+
+```dockerfile
+FROM alpine:3.22 AS musl-build
+RUN apk add build-base && make
+
+FROM scratch AS alpine
+COPY --from=musl-build /src/myapp /usr/bin/myapp
+```
+
+`yesb build` signs apks with the unencrypted RSA key in
+`APK_PRIVATE_KEY_FILE`, and `yesb publish apk` requires it:
+
+```sh
+openssl genrsa -out apk.rsa 4096
+```
+
+Pre-release suffixes must be `-alpha`, `-beta`, `-pre`, or `-rc`, optionally
+followed by digits. apk rejects others.
+
 ## Hosting
 
 ```toml
@@ -279,6 +315,10 @@ history = "direct"              # optional: "direct" or "github"
 [hosting.rpm]                   # turns on the rpm target; requires [rpm]
 prefix = "rpm"                  # default
 history = "github"              # optional
+
+[hosting.apk]                   # turns on the apk target; requires [apk]
+prefix = "alpine"               # default
+history = "direct"              # optional; "github" is not supported
 ```
 
 Several projects can publish into one repository. They must set the same
@@ -289,6 +329,14 @@ the same armored contents. The RPM repository also holds `<origin>.repo`:
 
 ```sh
 sudo dnf config-manager addrepo --from-repofile=https://packages.example.com/rpm/myapp.repo
+```
+
+The Alpine repository holds its key as `<origin>.rsa.pub`:
+
+```sh
+wget -O /etc/apk/keys/myapp.rsa.pub https://packages.example.com/alpine/myapp.rsa.pub
+echo https://packages.example.com/alpine >> /etc/apk/repositories
+apk add myapp                    # or myapp=1.2.3-r0
 ```
 
 | `history` | Lists | Old packages come from |

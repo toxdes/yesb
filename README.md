@@ -1,8 +1,8 @@
 # yesb
 
-Build deb, rpm, tar, and AppImage packages in Docker. Publish them to direct
-downloads, GitHub releases, APT and RPM repositories, the AUR, Homebrew, and
-Docker registries.
+Build deb, rpm, apk, tar, and AppImage packages in Docker. Publish them to
+direct downloads, GitHub releases, APT, RPM, and Alpine repositories, the AUR,
+Homebrew, and Docker registries.
 
 ## Quick start
 
@@ -76,6 +76,7 @@ Every key is in the [`release.toml` reference](skills/yesb/references/release-to
 | `github` | `[github]` | a release with files and `SHA256SUMS` |
 | `apt` | `[hosting.apt]` | a signed APT repository |
 | `rpm` | `[hosting.rpm]` | a signed RPM repository |
+| `apk` | `[hosting.apk]` | a signed Alpine repository |
 | `docker` | `[docker]` | `<image>:<version>` |
 | `aur` | `[aur]` | `myapp`, `myapp-git`, `myapp-bin` recipes |
 | `homebrew` | `[homebrew]` | `Formula/myapp.rb` |
@@ -144,10 +145,11 @@ image whose helper code differs from its own.
 
 | Variable | Used by |
 |---|---|
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm`, `apk` |
 | `AWS_DEFAULT_REGION` | storage region, default `auto` |
 | `AWS_PROFILE` | instead of the key variables |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (RPMs), `apt`, `rpm` |
+| `APK_PRIVATE_KEY_FILE` | `build` (apks), `apk` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` | `cache purge`, `cache ttl` |
 

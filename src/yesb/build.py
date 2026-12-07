@@ -10,8 +10,8 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from yesb import install, package
-from yesb.config.model import DEB_RELATIONS, package_version
+from yesb import apk, install, package
+from yesb.config.model import DEB_RELATIONS, apk_version, package_version
 from yesb.helpers.container import build_package, sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
 from yesb.signing import signer_from_env
@@ -172,6 +172,13 @@ def package_spec(config, paths):
             "relations": relations,
             "scriptlets": scriptlets,
         }
+    if config.apk:
+        spec["apk"] = {
+            "package_name": config.apk.package_name,
+            "version": apk_version(project.version, config.apk.release),
+            "url": project.homepage or project.repository,
+            "depends": list(config.apk.depends),
+        }
     return spec
 
 
@@ -295,22 +302,55 @@ def run_packager(config, staging):
         workdir = Path(directory)
         if any(artifact.format == "appimage" for artifact in built):
             build_appimages(config, staging, workdir)
-        if not any(artifact.format in package.BUILDERS for artifact in built):
+        if all(artifact.format == "appimage" for artifact in built):
             return
-        trees = workdir / "trees"
-        buildx(config, f"type=local,dest={trees},platform-split=true")
-        tree = {arch.deb: platform_tree(trees, arch, settings.archs) for arch in settings.archs}
+        tree = export_trees(config, workdir / "trees")
         spec = package_spec(config, set().union(*(installed_paths(path) for path in tree.values())))
         spec_path = workdir / "spec.json"
         spec_path.write_text(json.dumps(spec, indent=2))
         images = {"deb": config.deb and config.deb.helper_image, "rpm": config.rpm and config.rpm.helper_image}
+        apk_tree = tree
+        if config.apk and config.apk.stage:
+            apk_tree = export_trees(config, workdir / "apk-trees", target=config.apk.stage)
+        signer = config.apk and apk_signer(config)
         for arch, entry in spec["archs"].items():
             for format, file in entry["files"].items():
                 print(f"  {file}")
                 if format == "tar":
                     package.build(format, arch, spec, tree[arch], staging)
+                elif format == "apk":
+                    build_apk(config, spec, entry, apk_tree[arch], workdir, staging, signer)
                 else:
                     build_package(images[format], format, arch, spec_path, tree[arch], staging)
+
+
+def export_trees(config, trees, target=None):
+    """Export the installed files of target, else the last stage, per architecture key."""
+    buildx(config, f"type=local,dest={trees},platform-split=true", target=target)
+    archs = config.build.archs
+    return {arch.deb: platform_tree(trees, arch, archs) for arch in archs}
+
+
+def apk_signer(config):
+    signer = apk.signer_from_env(config.hosting.origin)
+    if signer is None:
+        print(f"{apk.KEY_ENV} is unset: apk packages are unsigned")
+    return signer
+
+
+def build_apk(config, spec, entry, tree, workdir, staging, signer):
+    """Write one .apk on the host; Alpine has no glibc, so glibc-linked binaries are refused."""
+    installed_paths(tree)
+    glibc = apk.glibc_binaries(tree)
+    if glibc:
+        where = f"[apk] stage = {config.apk.stage!r}" if config.apk.stage else "the Dockerfile's last stage"
+        raise RuntimeError(
+            f"{where} has glibc binaries, which do not run on Alpine: {', '.join(glibc)}\n"
+            "  build them against musl or statically in a stage holding only the installed files, "
+            "and set [apk] stage"
+        )
+    with tempfile.TemporaryDirectory(prefix="yesb-apk-", dir=workdir) as directory:
+        apk.build(spec, entry, tree, Path(directory), staging, signer)
 
 
 def sign_built_rpms(config, staging):

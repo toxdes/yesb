@@ -36,6 +36,11 @@ def pacman_version(version):
     return version.replace("-", "")
 
 
+def apk_version(version, release):
+    """The Alpine pkgver: 2.3.4-rc1 is 2.3.4_rc1-r0, which sorts before 2.3.4-r0."""
+    return f"{version.replace('-', '_')}-r{release}"
+
+
 def release_version(version):
     """The project version a deb or rpm Version came from."""
     return version.replace("~", "-")
@@ -132,7 +137,18 @@ class Rpm:
     helper_image: str
 
 
-BUILT_FORMATS = ("deb", "rpm", "tar", "appimage")
+@dataclass(frozen=True)
+class Apk:
+    """[apk]: an Alpine package from stage, or the last stage, which must not need glibc."""
+
+    package_name: str
+    release: str
+    stage: str | None
+    depends: tuple[str, ...]
+
+
+PACKAGE_FORMATS = ("deb", "rpm", "apk")
+BUILT_FORMATS = (*PACKAGE_FORMATS, "tar", "appimage")
 
 
 @dataclass(frozen=True)
@@ -206,8 +222,16 @@ class RpmHosting:
 
 
 @dataclass(frozen=True)
+class ApkHosting:
+    """[hosting.apk]: publish an Alpine repository below prefix; history "direct" or None."""
+
+    prefix: str
+    history: str | None
+
+
+@dataclass(frozen=True)
 class Hosting:
-    """origin and label name the APT and RPM repositories, which several projects may share."""
+    """origin and label name the repositories, which several projects may share."""
 
     public_base_url: str | None
     origin: str
@@ -215,6 +239,7 @@ class Hosting:
     release_prefix: str
     apt: AptHosting | None
     rpm: RpmHosting | None
+    apk: ApkHosting | None
 
 
 _RELATION_OPERATORS = {"provides": "=", "conflicts": "(?:>=|<=|=|>|<)"}
@@ -308,6 +333,7 @@ class Config:
     package: Package
     deb: Deb | None
     rpm: Rpm | None
+    apk: Apk | None
     artifacts: Mapping[str, Artifact]
     direct: Direct | None
     github: GitHub | None
@@ -329,12 +355,12 @@ class Config:
         return ids
 
     def built(self):
-        """Packages `yesb build` produces: every deb and rpm, plus used archives and AppImages."""
+        """Packages `yesb build` produces: every deb, rpm, and apk, plus used archives and AppImages."""
         referenced = self.referenced()
         return [
             artifact
             for artifact in self.artifacts.values()
-            if artifact.format in ("deb", "rpm") or (artifact.format and artifact.id in referenced)
+            if artifact.format in PACKAGE_FORMATS or (artifact.format and artifact.id in referenced)
         ]
 
     def output_paths(self, ids):

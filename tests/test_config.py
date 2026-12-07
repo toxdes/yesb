@@ -78,7 +78,7 @@ class ConfigTests(unittest.TestCase):
             "build.platforms: unsupported platform 'linux/s390x'; supported: linux/amd64, linux/arm64", problems
         )
         self.assertIn("deb.helper_image: must be pinned by sha256 digest", problems)
-        self.assertIn("project.maintainer: required to build deb and rpm packages", problems)
+        self.assertIn("project.maintainer: required to build deb, rpm, and apk packages", problems)
 
     def test_the_dockerfile_installs_files_and_appimage_paths_point_into_it(self):
         problems = self.problems(
@@ -196,7 +196,7 @@ reason = "y"
         )
         self.assertEqual(
             self.problems('\n[artifacts."tar.amd64"]\nfile = "x.tar.gz"\n'),
-            ["artifacts.tar.amd64: IDs starting with deb, rpm, tar, appimage are reserved"],
+            ["artifacts.tar.amd64: IDs starting with deb, rpm, apk, tar, appimage are reserved"],
         )
 
     def test_destinations_reference_known_ids(self):

@@ -17,6 +17,7 @@ from yesb.config.parse import DOCKER_IMAGE, GITHUB_REPOSITORY, GITHUB_URL, PROJE
 TARGETS = (
     ("apt", "apt repository"),
     ("rpm", "rpm repository"),
+    ("apk", "Alpine apk repository"),
     ("aur", "AUR, a generated -bin package"),
     ("homebrew", "Homebrew"),
     ("github", "GitHub releases"),
@@ -53,7 +54,7 @@ QUESTIONS = (
     Question("version_file", "Version file", "path holding the version"),
     Question("targets", "Publish to", "comma-separated: " + ",".join(key for key, _ in TARGETS)),
     Question("platforms", "Platforms", "comma-separated: amd64,arm64"),
-    Question("packages_url", "Packages URL (apt, rpm, direct)", "https:// URL that serves the bucket"),
+    Question("packages_url", "Packages URL (apt, rpm, apk, direct)", "https:// URL that serves the bucket"),
     Question("github", "GitHub repository", "owner/name"),
     Question("tap", "Homebrew tap", "owner/name"),
     Question("image", "Docker image", "such as docker.io/owner/app, no tag"),
@@ -111,6 +112,7 @@ def existing(root):
         for key, present in (
             ("apt", "apt" in hosting),
             ("rpm", "rpm" in hosting),
+            ("apk", "apk" in hosting),
             ("aur", "aur" in data),
             ("homebrew", "homebrew" in data),
             ("github", "github" in data),
@@ -179,7 +181,7 @@ def default(key, answers, prefilled):
 def relevant(key, answers, root):
     targets = set(answers.get("targets", ()))
     if key == "packages_url":
-        return bool(targets & {"apt", "rpm", "direct"})
+        return bool(targets & {"apt", "rpm", "apk", "direct"})
     if key == "github":
         return "github" in targets and not GITHUB_URL.fullmatch(answers.get("repository", ""))
     if key == "tap":
@@ -208,7 +210,7 @@ def problem(key, value, answers, root):
     if key in ("repository", "packages_url") and value and not re.fullmatch(r"https://\S+", value):
         return "use an https:// URL"
     if key == "packages_url" and not value:
-        return "apt, rpm, and direct downloads are served from this URL"
+        return "apt, rpm, apk, and direct downloads are served from this URL"
     if key == "version_file":
         path = root / value
         if not value or Path(value).is_absolute() or ".." in Path(value).parts:
@@ -223,8 +225,8 @@ def problem(key, value, answers, root):
         targets = set(value)
         if targets & {"aur", "homebrew"} and not targets & {"github", "direct"}:
             return "AUR and Homebrew download from GitHub releases or direct downloads: pick one"
-        if "install" in targets and not targets & {"apt", "rpm", "github", "direct"}:
-            return "the install script installs from apt, rpm, GitHub releases, or direct downloads: pick one"
+        if "install" in targets and not targets & {"apt", "rpm", "apk", "github", "direct"}:
+            return "the install script installs from apt, rpm, apk, GitHub releases, or direct downloads: pick one"
     if key == "platforms":
         if not value:
             return "pick at least one"
@@ -290,6 +292,8 @@ def release_toml(answers, root):
         lines += ["", "[deb]"]
     if "rpm" in targets:
         lines += ["", "[rpm]"]
+    if "apk" in targets:
+        lines += ["", "[apk]"]
     if macos:
         lines += [
             "",
@@ -306,12 +310,14 @@ def release_toml(answers, root):
         lines.append(f"artifacts = {toml_list(packages + tars + macos)}")
     if {"direct", "github"} <= targets:
         lines += ["", "[downloads]", 'from = "direct"']
-    if targets & {"apt", "rpm", "direct"}:
+    if targets & {"apt", "rpm", "apk", "direct"}:
         lines += ["", "[hosting]", f"public_base_url = {toml_string(answers['packages_url'])}"]
     if "apt" in targets:
         lines += ["", "[hosting.apt]"]
     if "rpm" in targets:
         lines += ["", "[hosting.rpm]"]
+    if "apk" in targets:
+        lines += ["", "[hosting.apk]"]
     if "aur" in targets:
         lines += ["", "[aur]", "binary = true"]
     if "homebrew" in targets:
@@ -375,6 +381,9 @@ def next_steps(root, answers):
         steps.append("write Dockerfile.runtime, the Dockerfile for the image")
     if "homebrew" in targets:
         steps.append(f"build {answers['id']}_<version>_darwin_universal.tar.gz on macOS into dist/")
+    if "apk" in targets:
+        steps.append("create the apk signing key and set APK_PRIVATE_KEY_FILE to its path:\n"
+                     "      openssl genrsa -out apk.rsa 4096")
     steps += ["yesb check", "yesb build"]
     if "github" in targets:
         steps.append("yesb ci init")

@@ -12,7 +12,7 @@ from yesb.config import ConfigError, load_config
 from yesb.env import load_env_file
 from yesb.lint import lint, unaccepted
 from yesb.process import check_tools
-from yesb.publish import TARGET_NAMES, TARGETS, apt, execute, rpm
+from yesb.publish import TARGET_NAMES, TARGETS, apk, apt, execute, rpm
 
 
 def _config(args):
@@ -27,6 +27,8 @@ def _check(args):
         tools |= {"git", "ssh"}
     if config.homebrew:
         tools.add("git")
+    if config.apk:
+        tools.add("openssl")
     check_tools(*sorted(tools))
     print(f"{config.project.id} {config.project.version}: ok")
     print(f"targets: {' '.join(configured) or '(none)'}")
@@ -108,7 +110,7 @@ def _init(args):
 
 
 def _serve(args):
-    module = {"apt": apt, "rpm": rpm}[args.repository]
+    module = {"apt": apt, "rpm": rpm, "apk": apk}[args.repository]
     with tempfile.TemporaryDirectory(prefix=f"yesb-serve-{args.repository}-") as workdir:
         module.serve_repository(_config(args), Path(workdir))
 
@@ -164,7 +166,7 @@ def parser():
     command.set_defaults(handler=_ci_init)
 
     command = commands.add_parser("serve", help="serve a repository locally for install tests")
-    command.add_argument("repository", choices=("apt", "rpm"))
+    command.add_argument("repository", choices=("apt", "rpm", "apk"))
     command.set_defaults(handler=_serve)
 
     cache = commands.add_parser("cache", help="manage the Cloudflare cache")

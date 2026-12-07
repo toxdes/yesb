@@ -32,6 +32,7 @@ Rules:
 
 - Derive dependencies from the built binary. Never invent them.
 - Leave libraries out of `[rpm].requires`. RPMs find them.
+- Add `[apk]` only when the binaries are static or built against musl.
 - Fix lint findings. Override only with a reason a reviewer accepts.
 - Keep secrets out of `release.toml`, build arguments, and output.
 
@@ -41,17 +42,19 @@ Confirm the exact targets with the user first.
 
 ```sh
 yesb --env FILE plan TARGET...         # exit 0: none, 2: changes, 1: blocked
-yesb --env FILE publish TARGET...      # direct github apt rpm docker aur homebrew
+yesb --env FILE publish TARGET...      # direct github apt rpm apk docker aur homebrew
 ```
 
 - Never pass `--allow-unsigned` unless asked.
 - Set `GPG_KEY_ID` for `yesb build`, which signs RPMs.
+- Set `APK_PRIVATE_KEY_FILE` for `yesb build`, which signs apks.
 - Published files never change. Bump the version to republish.
 
 | Variable | Used by |
 |---|---|
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm`, `apk` |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build`, `apt`, `rpm` |
+| `APK_PRIVATE_KEY_FILE` | `build`, `apk` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |
 
 ## Helper images

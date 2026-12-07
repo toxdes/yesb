@@ -92,7 +92,7 @@ class InitTests(unittest.TestCase):
             ({"targets": ["aur"]}, "--targets: AUR and Homebrew download from GitHub releases or direct downloads"),
             ({"targets": ["aur", "github"], "platforms": ["amd64"]}, "--platforms: the AUR -bin package needs amd64 and arm64"),
             ({}, "--version-file: VERSION holds 'v1.2.3': remove the v"),
-            ({"targets": ["apt"]}, "--packages-url: apt, rpm, and direct downloads are served from this URL"),
+            ({"targets": ["apt"]}, "--packages-url: apt, rpm, apk, and direct downloads are served from this URL"),
         ]
         for extra, message in cases:
             given = {**ANSWERS, **extra}

@@ -25,9 +25,11 @@
 - `R2_REGION` is `AWS_DEFAULT_REGION`. Storage also reads `AWS_PROFILE` and `~/.aws`, and `AWS_ENDPOINT_URL` is optional, so AWS S3 works without it.
 - Versions start with a digit. Remove a leading `v` from the version file. `[github].tag` adds it.
 - `~` is not allowed in versions. Write pre-releases as `2.3.4-rc1`.
+- Artifact IDs starting with `apk` are reserved. Rename `[artifacts.apk...]`.
 
 ### Added
 
+- `[apk]` and `[hosting.apk]` build and publish a signed Alpine repository. The install script uses it on Alpine.
 - `yesb init` writes `release.toml` from a few questions, or from flags with `--yes`.
 - `yesb publish github`.
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.

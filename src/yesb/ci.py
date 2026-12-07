@@ -34,10 +34,12 @@ def ssh_hosts(config):
 def secrets(config):
     """Repository secrets the workflow reads, in the order a project sets them."""
     names = []
-    if config.direct or config.hosting.apt or config.hosting.rpm:
+    if config.direct or config.hosting.apt or config.hosting.rpm or config.hosting.apk:
         names += STORAGE
     if config.rpm or config.hosting.apt or config.hosting.rpm:
         names += ["GPG_PRIVATE_KEY", "GPG_KEY_ID", "GPG_PASSPHRASE"]
+    if config.apk:
+        names.append("APK_PRIVATE_KEY")
     if ssh_hosts(config):
         names.append("SSH_PRIVATE_KEY")
     if config.docker:
@@ -78,6 +80,15 @@ def workflow(config, known_hosts):
             "      - name: Import the signing key\n"
             + _env(["GPG_PRIVATE_KEY"])
             + "        run: printf '%s\\n' \"$GPG_PRIVATE_KEY\" | gpg --batch --import\n"
+        )
+    if "APK_PRIVATE_KEY" in names:
+        steps.append(
+            "      - name: Write the apk signing key\n"
+            + _env(["APK_PRIVATE_KEY"])
+            + "        run: |\n"
+            '          key="$RUNNER_TEMP/apk.rsa"\n'
+            "          (umask 077 && printf '%s\\n' \"$APK_PRIVATE_KEY\" > \"$key\")\n"
+            '          echo "APK_PRIVATE_KEY_FILE=$key" >> "$GITHUB_ENV"\n'
         )
     if known_hosts:
         hosts = "".join(f"          {line}\n" for line in known_hosts)
@@ -120,7 +131,7 @@ def workflow(config, known_hosts):
     publish = [
         name
         for name in names
-        if name not in ("GPG_PRIVATE_KEY", "SSH_PRIVATE_KEY", "DOCKER_USERNAME", "DOCKER_PASSWORD")
+        if name not in ("GPG_PRIVATE_KEY", "APK_PRIVATE_KEY", "SSH_PRIVATE_KEY", "DOCKER_USERNAME", "DOCKER_PASSWORD")
     ]
     github = "          GH_TOKEN: ${{ github.token }}\n" if config.github else ""
     steps.append(f"      - run: {yesb} publish --all\n" + _env(publish, github))

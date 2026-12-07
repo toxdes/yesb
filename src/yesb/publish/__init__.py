@@ -8,7 +8,7 @@ from types import ModuleType
 
 from yesb.config import Config
 from yesb.plan import Context, apply, render
-from yesb.publish import apt, aur, direct, docker, github, homebrew, rpm
+from yesb.publish import apk, apt, aur, direct, docker, github, homebrew, rpm
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ TARGETS = (
     Target("github", lambda config: config.github is not None, github),
     Target("apt", lambda config: config.hosting.apt is not None, apt),
     Target("rpm", lambda config: config.hosting.rpm is not None, rpm),
+    Target("apk", lambda config: config.hosting.apk is not None, apk),
     Target("docker", lambda config: config.docker is not None, docker),
     Target("aur", lambda config: config.aur is not None, aur),
     Target("homebrew", lambda config: config.homebrew is not None, homebrew),
