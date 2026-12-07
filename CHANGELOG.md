@@ -28,6 +28,7 @@
 
 ### Added
 
+- `yesb init` writes `release.toml` from a few questions, or from flags with `--yes`.
 - `yesb publish github`.
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.
 - `yesb ci init`.

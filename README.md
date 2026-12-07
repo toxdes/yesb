@@ -7,10 +7,14 @@ Docker registries.
 ## Quick start
 
 ```sh
-uvx yesb@0.1.0 --help                  # or: pipx install yesb==0.1.0
+uvx yesb@0.1.0 init                    # asks a few questions, writes release.toml
 ```
 
-`release.toml`:
+`yesb init --yes` takes answers from flags, for scripts and agents. Ctrl-C
+writes nothing. In a project that has `release.toml`, its values become the
+defaults, and replacing it needs a yes or `--force`.
+
+A written `release.toml`:
 
 ```toml
 yesb = "0.1.0"

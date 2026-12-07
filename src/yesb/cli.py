@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from yesb import __version__, ci, cloudflare
+from yesb import __version__, ci, cloudflare, init
 from yesb.build import build
 from yesb.config import ConfigError, load_config
 from yesb.env import load_env_file
@@ -94,6 +94,19 @@ def _ci_init(args):
         print("".join(f"  {line}\n" for line in known_hosts), end="")
 
 
+def _init(args):
+    given = {}
+    for question in init.QUESTIONS:
+        value = getattr(args, question.key)
+        if value is not None:
+            given[question.key] = [item for item in value.split(",") if item] if question.key in init.LISTS else value
+    try:
+        return init.run(Path(args.directory), given, yes=args.yes, force=args.force)
+    except (KeyboardInterrupt, EOFError):
+        print("\naborted: nothing written")
+        return 130
+
+
 def _serve(args):
     module = {"apt": apt, "rpm": rpm}[args.repository]
     with tempfile.TemporaryDirectory(prefix=f"yesb-serve-{args.repository}-") as workdir:
@@ -114,6 +127,13 @@ def parser():
     root.add_argument("-C", dest="directory", metavar="DIR", default=".", help="project directory (default: .)")
     root.add_argument("--env", metavar="FILE", help="load KEY=VALUE variables; set variables win")
     commands = root.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    command = commands.add_parser("init", help="write release.toml from a few questions")
+    command.add_argument("-y", "--yes", action="store_true", help="ask nothing; use flags and defaults")
+    command.add_argument("--force", action="store_true", help="replace an existing release.toml")
+    for question in init.QUESTIONS:
+        command.add_argument(f"--{question.key.replace('_', '-')}", metavar="VALUE", help=question.flag_help)
+    command.set_defaults(handler=_init)
 
     command = commands.add_parser("check", help="validate release.toml and required tools")
     command.set_defaults(handler=_check)

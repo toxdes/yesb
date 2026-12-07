@@ -15,7 +15,8 @@ Never add yesb to the project's dependencies.
 
 1. Inspect the binary, version source, assets, architectures, and runtime
    dependencies.
-2. Write `release.toml`. First line: `yesb = "<version>"`. Keys:
+2. Write `release.toml` with `yesb init --yes --description ... --targets ...`.
+   Its output lists the next steps. Keys:
    [release-toml.md](references/release-toml.md).
 3. End the Dockerfile with the files to install, at their installed paths:
 

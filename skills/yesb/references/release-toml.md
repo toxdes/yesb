@@ -36,11 +36,11 @@ Blank lines separate paragraphs."""
 - A `-` starts a pre-release, which sorts before the release:
 
   | Format | `2.3.4-rc1` becomes |
-|---|---|
+  |---|---|
   | deb, rpm Version | `2.3.4~rc1` |
-| RPM file name | `myapp-2.3.4.rc1-1.x86_64.rpm` |
+  | RPM file name | `myapp-2.3.4.rc1-1.x86_64.rpm` |
   | AUR `pkgver` | `2.3.4rc1` |
-| other file names, tags | `2.3.4-rc1` |
+  | other file names, tags | `2.3.4-rc1` |
 
 - `[deb]` and `[rpm]` require `description`, `maintainer`, and `license`.
 - Package and AUR metadata use `homepage`, else `repository`.
