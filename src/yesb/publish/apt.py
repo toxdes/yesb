@@ -15,18 +15,20 @@ from yesb.publish.repository import (
     marker_upload,
     plan_release,
     release_marker_key,
+    PUBLIC_KEYS,
+    export_public_keys,
     serve,
     signing_key,
 )
 from yesb.repo.apt import parse_packages, stanza_fields
-from yesb.signing import export_public_key, signer_from_env
+from yesb.signing import signer_from_env
 from yesb.storage import IMMUTABLE
 
 
 def upload_order(relative):
     """Publish payloads first and client entry-point metadata last."""
     name = relative.name
-    if "pool" in relative.parts or name == "pubkey.gpg":
+    if "pool" in relative.parts or name in PUBLIC_KEYS:
         return 0
     return {"Release": 2, "Release.gpg": 3, "InRelease": 4}.get(name, 1)
 
@@ -126,8 +128,8 @@ def repository_options(config, existing_packages, history=None):
         suite=layout.suite,
         archs=layout.archs,
         package_name=layout.package_name,
-        origin=config.hosting.apt.origin,
-        label=config.hosting.apt.label,
+        origin=config.hosting.origin,
+        label=config.hosting.label,
         existing_packages=existing_packages,
         history=history or {},
     )
@@ -158,6 +160,17 @@ def plan(context):
     history_mode = config.hosting.apt.history
     if history_mode == "github":
         check_redirect(context, result, f"{layout.prefix}/{ARCHIVE}", debs[0].name)
+    published = context.bucket.read_text_optional(f"{layout.prefix}/dists/{layout.suite}/Release")
+    if published is not None:
+        fields = dict(line.split(": ", 1) for line in published.splitlines() if ": " in line)
+        identity = {"Origin": config.hosting.origin, "Label": config.hosting.label}
+        for field, value in identity.items():
+            if fields.get(field, value) != value:
+                result.blockers.append(
+                    f"{layout.prefix}: published {field} is {fields[field]!r}, not {value!r}; "
+                    "projects sharing a repository must use the same [hosting] origin and label, "
+                    "and changing them makes apt update fail for existing users"
+                )
     name = f"{layout.package_name} {layout.version}"
     if result.blockers or not plan_release(context, result, existing, packages, marker, name):
         return result
@@ -176,11 +189,10 @@ def plan(context):
         release = confined_path(repo, f"{layout.prefix}/dists/{layout.suite}/Release")
         sign_release(release, gpg_key, os.environ.get("GPG_PASSPHRASE"))
         signer_from_env().verify(release.with_name("Release.gpg"), release)
-        export_public_key(gpg_key, repo / layout.prefix / "pubkey.gpg")
+        manifest |= export_public_keys(gpg_key, repo, layout.prefix)
         manifest |= {
             f"{layout.prefix}/dists/{layout.suite}/Release.gpg",
             f"{layout.prefix}/dists/{layout.suite}/InRelease",
-            f"{layout.prefix}/pubkey.gpg",
         }
 
     result.actions += tree_uploads(

@@ -189,8 +189,6 @@ class AptHosting:
     prefix: str
     suite: str
     component: str
-    origin: str
-    label: str
     history: str | None
 
 
@@ -211,7 +209,11 @@ class AurHosting:
 
 @dataclass(frozen=True)
 class Hosting:
+    """origin and label name the APT and RPM repositories, which several projects may share."""
+
     public_base_url: str | None
+    origin: str
+    label: str
     release_prefix: str
     apt: AptHosting | None
     rpm: RpmHosting | None

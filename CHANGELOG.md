@@ -16,6 +16,10 @@
 - Helper images are required, pinned by digest, and built from the same yesb version.
 - `yesb build` signs RPMs. Set `GPG_KEY_ID` for the build.
 - `[deb].architectures` and `[hosting.signing]` are removed.
+- `tar.<arch>` files are named `<id>_<version>_linux_<arch>.tar.gz`. Update links to the old names.
+- AppImages are named `<id>-<version>-x86_64.AppImage` and `-aarch64.AppImage`. Update links to the old names.
+- `[hosting.apt]` `origin` and `label` moved to `[hosting]`. They now name the RPM repository too.
+- `CF_API_TOKEN`, `CF_ZONE_ID`, `CF_BROWSER_TTL`, and `CF_EDGE_TTL` are `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_BROWSER_TTL`, and `CLOUDFLARE_EDGE_TTL`.
 - `R2_REGION` is `AWS_DEFAULT_REGION`. Storage also reads `AWS_PROFILE` and `~/.aws`, and `AWS_ENDPOINT_URL` is optional, so AWS S3 works without it.
 
 ### Added
@@ -23,6 +27,9 @@
 - `yesb publish github`.
 - `history = "direct"` or `"github"` keeps old apt and rpm versions installable.
 - `yesb ci init`.
+- `[github].tag` defaults to `v{version}`.
+- APT and RPM repositories also publish the key as `pubkey.asc`, and RPM repositories publish `<origin>.repo`. `pubkey.gpg` stays. No action needed.
+- `yesb plan` blocks when projects sharing a repository use different `origin` or `label`.
 - `[install]`: `yesb build` writes `dist/install`, a `curl | sh` installer.
 - `yesb publish direct` writes `<release_prefix>/<project.id>.latest`.
 - `yesb lint`: lintian, rpmlint, namcap.

@@ -5,6 +5,7 @@ import os
 import urllib.error
 import urllib.request
 
+from yesb.signing import export_public_key
 from yesb.plan import Change, Upload
 from yesb.process import check_tools
 from yesb.storage import IMMUTABLE
@@ -18,6 +19,16 @@ def signing_key(context, plan):
     elif not context.allow_unsigned:
         plan.blockers.append("GPG_KEY_ID is required; pass --allow-unsigned to publish an unsigned repository")
     return key
+
+
+PUBLIC_KEYS = ("pubkey.gpg", "pubkey.asc")
+
+
+def export_public_keys(key_id, repo, prefix):
+    """Write the armored public key as pubkey.asc and, for existing users, pubkey.gpg; return their keys."""
+    export_public_key(key_id, repo / prefix / PUBLIC_KEYS[0])
+    (repo / prefix / PUBLIC_KEYS[1]).write_bytes((repo / prefix / PUBLIC_KEYS[0]).read_bytes())
+    return {f"{prefix}/{name}" for name in PUBLIC_KEYS}
 
 
 def release_marker_key(prefix, package_name, version):

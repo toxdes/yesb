@@ -375,8 +375,8 @@ class _Parser:
                 files = {
                     "deb": deb and f"{deb.package_name}_{version}_{arch.deb}.deb",
                     "rpm": rpm and f"{rpm.package_name}-{version}-{rpm.release}.{arch.rpm}.rpm",
-                    "tar": f"{project.id}_{version}_{arch.deb}.tar.gz",
-                    "appimage": f"{project.id}-{version}-{arch.deb}.AppImage",
+                    "tar": f"{project.id}_{version}_linux_{arch.deb}.tar.gz",
+                    "appimage": f"{project.id}-{version}-{arch.rpm}.AppImage",
                 }
                 for fmt, file in files.items():
                     if file:
@@ -426,7 +426,7 @@ class _Parser:
     def github(self, table, project):
         url = GITHUB_URL.fullmatch(project.repository) if isinstance(project.repository, str) else None
         repository = table.str("repository", url.group(1) if url else _REQUIRED, pattern=GITHUB_REPOSITORY)
-        tag = table.str("tag", _REQUIRED)
+        tag = table.str("tag", "v{version}")
         template = tag
         if isinstance(tag, str):
             tag = _render(table, "tag", tag, project.version)
@@ -464,18 +464,22 @@ class _Parser:
                 table.read.add(legacy)
                 table.fail(legacy, f"replaced by [hosting.{legacy[:3]}] prefix = ...")
         apt = table.table("apt")
+        for moved in ("origin", "label"):
+            if apt is not None and apt.has(moved):
+                apt.read.add(moved)
+                apt.fail(moved, f"moved to [hosting] {moved} = ...")
         rpm = table.table("rpm")
         aur = table.table("aur") or _Table({}, "hosting.aur", self.problems)
         hosting = Hosting(
             public_base_url=url,
+            origin=table.str("origin", project.id, pattern=SAFE_IDENTIFIER),
+            label=_single_line(table, "label", project.name),
             release_prefix=self.object_prefix(table, "release_prefix", "releases"),
             apt=apt
             and AptHosting(
                 prefix=self.object_prefix(apt, "prefix", "apt"),
                 suite=apt.str("suite", "stable", pattern=SAFE_IDENTIFIER),
                 component=apt.str("component", "main", pattern=SAFE_IDENTIFIER),
-                origin=_single_line(apt, "origin", project.id),
-                label=_single_line(apt, "label", project.name),
                 history=_history(apt),
             ),
             rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm"), history=_history(rpm)),

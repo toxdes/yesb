@@ -150,7 +150,7 @@ The same applies to `rpm-helper` and `aur-helper`.
 | `AWS_PROFILE` | instead of the key variables |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (RPMs), `apt`, `rpm` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |
-| `CF_API_TOKEN`, `CF_ZONE_ID` | `cache purge`, `cache ttl` |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` | `cache purge`, `cache ttl` |
 
 ## Agent skill
 

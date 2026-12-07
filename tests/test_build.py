@@ -52,7 +52,7 @@ class PackageSpecTests(unittest.TestCase):
             {
                 "deb": "example_1.2.3_arm64.deb",
                 "rpm": "example-1.2.3-1.aarch64.rpm",
-                "tar": "example_1.2.3_arm64.tar.gz",
+                "tar": "example_1.2.3_linux_arm64.tar.gz",
             },
         )
         self.assertEqual(
@@ -187,7 +187,7 @@ depends = ["libc6"]
             check=True,
             capture_output=True,
         )
-        return (output / "example_1.2.3_arm64.tar.gz").read_bytes()
+        return (output / "example_1.2.3_linux_arm64.tar.gz").read_bytes()
 
     def test_packager_writes_a_reproducible_archive_named_by_the_spec(self):
         files = {

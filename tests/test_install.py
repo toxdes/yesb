@@ -138,7 +138,7 @@ class TarballTests(unittest.TestCase):
         return result, prefix
 
     def published(self, version, archive):
-        file = f"example_{version}_amd64.tar.gz"
+        file = f"example_{version}_linux_amd64.tar.gz"
         checksum = hashlib.sha256(archive).hexdigest()
         return {f"releases/{file}": archive, f"releases/{file}.sha256": f"{checksum}  {file}\n".encode()}
 
@@ -162,7 +162,7 @@ class TarballTests(unittest.TestCase):
                          in ("x86_64", "amd64"), "needs an amd64 host")
     def test_refuses_a_tarball_with_the_wrong_checksum(self):
         files = self.published("2.0", tarball({"usr/bin/example": b"good"}))
-        files["releases/example_2.0_amd64.tar.gz"] = tarball({"usr/bin/example": b"evil"})
+        files["releases/example_2.0_linux_amd64.tar.gz"] = tarball({"usr/bin/example": b"evil"})
 
         result, prefix = self.run_script(files, "--version", "2.0")
 

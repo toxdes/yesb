@@ -16,17 +16,19 @@ from yesb.publish.repository import (
     marker_upload,
     plan_release,
     release_marker_key,
+    PUBLIC_KEYS,
+    export_public_keys,
     serve,
     signing_key,
 )
 from yesb.repo.rpm import RPMMD, metadata_records, primary_packages, relocate, rpm_package_name
-from yesb.signing import export_public_key, signer_from_env
+from yesb.signing import signer_from_env
 from yesb.storage import IMMUTABLE
 
 
 def upload_order(relative):
     """Publish RPM payloads before the repository entry-point metadata."""
-    if relative.suffix == ".rpm" or relative.name == "pubkey.gpg":
+    if relative.suffix == ".rpm" or relative.name in PUBLIC_KEYS:
         return 0
     return {"repomd.xml.asc": 2, "repomd.xml": 3}.get(relative.name, 1)
 
@@ -93,6 +95,19 @@ def history_locations(context, existing_metadata, existing):
     return sorted(kept)
 
 
+def repo_file(config, signed):
+    """The .repo file users add with dnf config-manager addrepo --from-repofile=<url>."""
+    url = f"{config.hosting.public_base_url.rstrip('/')}/{config.hosting.rpm.prefix}"
+    check = f"gpgcheck=1\nrepo_gpgcheck=1\ngpgkey={url}/pubkey.asc\n" if signed else "gpgcheck=0\n"
+    return f"[{config.hosting.origin}]\nname={config.hosting.label}\nbaseurl={url}\nenabled=1\n{check}"
+
+
+def write_repo_file(config, repo, signed):
+    key = f"{config.hosting.rpm.prefix}/{config.hosting.origin}.repo"
+    (repo / key).write_text(repo_file(config, signed))
+    return key
+
+
 def sign_repomd(repomd, key_id, passphrase=None):
     command = ["gpg", "--batch", "--yes", "--local-user", key_id]
     options = {}
@@ -150,6 +165,13 @@ def plan(context):
     history_mode = config.hosting.rpm.history
     if history_mode == "github":
         check_redirect(context, result, f"{prefix}/{ARCHIVE}", next(iter(packages.values())).name)
+    for key in sorted(existing):
+        if PurePosixPath(key).parent == PurePosixPath(prefix) and key.endswith(".repo"):
+            if key != f"{prefix}/{config.hosting.origin}.repo":
+                result.blockers.append(
+                    f"{key} exists, so this repository's [hosting] origin is {PurePosixPath(key).stem!r}, "
+                    f"not {config.hosting.origin!r}; projects sharing a repository must use the same origin"
+                )
     name = f"{package_name} {version}"
     if result.blockers or not plan_release(context, result, existing, packages, marker, name):
         return result
@@ -165,8 +187,10 @@ def plan(context):
         repomd = confined_path(repo, f"{prefix}/repodata/repomd.xml")
         sign_repomd(repomd, gpg_key, os.environ.get("GPG_PASSPHRASE"))
         signer_from_env().verify(repomd.with_name("repomd.xml.asc"), repomd)
-        export_public_key(gpg_key, repo / prefix / "pubkey.gpg")
-        manifest |= {f"{prefix}/repodata/repomd.xml.asc", f"{prefix}/pubkey.gpg"}
+        manifest |= export_public_keys(gpg_key, repo, prefix)
+        manifest.add(f"{prefix}/repodata/repomd.xml.asc")
+    if config.hosting.public_base_url:
+        manifest.add(write_repo_file(config, repo, signed=bool(gpg_key)))
 
     result.actions += tree_uploads(
         repo,

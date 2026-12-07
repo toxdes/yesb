@@ -10,7 +10,7 @@ from pathlib import Path
 from support import MemoryBucket, MemoryReleases, Project
 
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
-from yesb.publish import apt, direct, github, repository
+from yesb.publish import apt, direct, github, repository, rpm
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
 from yesb.publish.repository import release_marker_key, release_state
@@ -444,6 +444,72 @@ class HistoryTests(unittest.TestCase):
 
         self.assertEqual(repository.location(f"{base}/moved"), "https://example.com/target")
         self.assertIsNone(repository.location(f"{base}/missing"))
+
+
+
+SHARED = f"""description = "An example"
+maintainer = "Example <example@example.com>"
+license = "MIT"
+
+[deb]
+helper_image = "example/apt@sha256:{"a" * 64}"
+
+[rpm]
+helper_image = "example/rpm@sha256:{"a" * 64}"
+
+[hosting]
+public_base_url = "https://packages.example.com"
+origin = "toxdes"
+label = "Toxdes"
+
+[hosting.apt]
+[hosting.rpm]
+"""
+SHARED_FILES = {"dist/example_1.2.3_amd64.deb": "deb", "dist/example-1.2.3-1.x86_64.rpm": "rpm"}
+
+
+class SharedRepositoryTests(unittest.TestCase):
+    """Projects publishing into one repository must agree on its identity."""
+
+    def plan(self, target, objects):
+        config = Project(self, SHARED, files=SHARED_FILES).config()
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+        context = Context(config, workdir.name, allow_unsigned=True, bucket=MemoryBucket(objects))
+        return target.plan(context)
+
+    def test_apt_blocks_a_different_origin_or_label(self):
+        release = b"Origin: toxdes\nLabel: Other\nSuite: stable\n"
+
+        plan = self.plan(apt, {"apt/dists/stable/Release": release})
+
+        self.assertEqual(len(plan.blockers), 1)
+        self.assertIn("published Label is 'Other', not 'Toxdes'", plan.blockers[0])
+
+    def test_rpm_blocks_a_repo_file_of_another_origin(self):
+        plan = self.plan(rpm, {"rpm/mousr.repo": b"[mousr]\n"})
+
+        self.assertEqual(
+            plan.blockers,
+            [
+                "rpm/mousr.repo exists, so this repository's [hosting] origin is 'mousr', not 'toxdes'; "
+                "projects sharing a repository must use the same origin"
+            ],
+        )
+
+    def test_repo_file_names_the_shared_repository(self):
+        config = Project(self, SHARED).config()
+
+        self.assertEqual(
+            rpm.repo_file(config, signed=True),
+            "[toxdes]\nname=Toxdes\nbaseurl=https://packages.example.com/rpm\nenabled=1\n"
+            "gpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://packages.example.com/rpm/pubkey.asc\n",
+        )
+        self.assertIn("gpgcheck=0\n", rpm.repo_file(config, signed=False))
+
+    def test_origin_moved_out_of_hosting_apt(self):
+        with self.assertRaisesRegex(Exception, r"hosting.apt.origin: moved to \[hosting\] origin"):
+            Project(self, SHARED.replace("[hosting.apt]\n", '[hosting.apt]\norigin = "x"\n')).config()
 
 
 if __name__ == "__main__":

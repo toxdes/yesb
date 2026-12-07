@@ -40,7 +40,7 @@ class ConfigTests(unittest.TestCase):
         files = {artifact_id: artifact.file for artifact_id, artifact in config.artifacts.items()}
         self.assertEqual(files["deb.arm64"], "example_1.2.3_arm64.deb")
         self.assertEqual(files["rpm.arm64"], "example-1.2.3-2.aarch64.rpm")
-        self.assertEqual(files["tar.arm64"], "example_1.2.3_arm64.tar.gz")
+        self.assertEqual(files["tar.arm64"], "example_1.2.3_linux_arm64.tar.gz")
         self.assertEqual(config.artifacts["deb.amd64"].arch, Arch.AMD64)
 
     def test_reports_every_problem_at_once(self):
@@ -195,13 +195,16 @@ reason = "y"
         github = Project(self, toml).config().github
         self.assertEqual((github.repository, github.tag, github.artifacts), ("Owner/my.app", "v1.2.3", ("tar.amd64",)))
 
-    def test_github_release_needs_repository_tag_and_known_ids(self):
+    def test_github_tag_defaults_to_v_version(self):
+        github = Project(self, '\n[github]\nrepository = "o/r"\nartifacts = ["tar.amd64"]\n').config().github
+        self.assertEqual((github.tag_template, github.tag), ("v{version}", "v1.2.3"))
+
+    def test_github_release_needs_repository_and_known_ids(self):
         problems = self.problems('repository = "https://git.example.com/x"\n\n[github]\nartifacts = ["windows"]\n')
         self.assertEqual(
             problems,
             [
                 "github.repository: required",
-                "github.tag: required",
                 "github.artifacts: unknown ID 'windows'; known: appimage.amd64, tar.amd64",
             ],
         )
@@ -218,7 +221,7 @@ reason = "y"
         config = Project(self, toml).config()
         self.assertEqual(
             config.downloads.url(config.artifacts["tar.amd64"]),
-            "https://github.com/o/r/releases/download/release-1.2.3/example_1.2.3_amd64.tar.gz",
+            "https://github.com/o/r/releases/download/release-1.2.3/example_1.2.3_linux_amd64.tar.gz",
         )
         self.assertEqual(config.downloads.published, frozenset({"tar.amd64"}))
         self.assertEqual(

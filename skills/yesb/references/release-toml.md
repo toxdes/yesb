@@ -66,8 +66,8 @@ builds need `ldd`, `glib-compile-schemas`, `mksquashfs`, and
 |---|---|---|
 | `deb.<arch>` | `<deb.package_name>_<version>_<arch>.deb` | `[deb]` exists |
 | `rpm.<arch>` | `<rpm.package_name>-<version>-<release>.<x86_64 or aarch64>.rpm` | `[rpm]` exists |
-| `tar.<arch>` | `<project.id>_<version>_<arch>.tar.gz` | a destination or recipe uses it |
-| `appimage.<arch>` | `<project.id>-<version>-<arch>.AppImage` | a destination uses it |
+| `tar.<arch>` | `<project.id>_<version>_linux_<arch>.tar.gz` | a destination or recipe uses it |
+| `appimage.<arch>` | `<project.id>-<version>-<x86_64 or aarch64>.AppImage` | a destination uses it |
 
 `<arch>` is `amd64` or `arm64`, one per `[build].platforms` entry.
 
@@ -89,7 +89,7 @@ artifacts = ["tar.amd64", "tar.arm64", "windows"]
 
 [github]
 repository = "example/myapp"    # default: [project].repository on github.com
-tag = "v{version}"              # required; {version} is the only placeholder
+tag = "v{version}"              # default; {version} is the only placeholder
 artifacts = ["deb.amd64", "tar.amd64"]
 
 [downloads]
@@ -222,18 +222,28 @@ Images must be pinned by digest. See the README for how to build them.
 [hosting]
 public_base_url = "https://packages.example.com"
 release_prefix = "releases"     # default
+origin = "myapp"                # repository name; default: project.id
+label = "My App"                # default: project.name, else project.id
 
 [hosting.apt]                   # turns on the apt target; requires [deb]
 prefix = "apt"                  # default
 suite = "stable"                # default
 component = "main"              # default
-origin = "myapp"                # default: project.id
-label = "My App"                # default: project.name, else project.id
 history = "direct"              # optional: "direct" or "github"
 
 [hosting.rpm]                   # turns on the rpm target; requires [rpm]
 prefix = "rpm"                  # default
 history = "github"              # optional
+```
+
+Several projects can publish into one repository. They must set the same
+`origin` and `label`, or `yesb plan` blocks.
+
+Each repository holds the signing key as `pubkey.asc` and `pubkey.gpg`, with
+the same armored contents. The RPM repository also holds `<origin>.repo`:
+
+```sh
+sudo dnf config-manager addrepo --from-repofile=https://packages.example.com/rpm/myapp.repo
 ```
 
 | `history` | Lists | Old packages come from |

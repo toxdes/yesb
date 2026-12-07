@@ -154,7 +154,7 @@ def parser():
     command.add_argument("--dry-run", action="store_true", help="print the request; send nothing")
     command.set_defaults(handler=_cache_purge)
     command = actions.add_parser("ttl", help="show browser and edge cache TTLs")
-    command.add_argument("--set", action="store_true", help="set TTLs from CF_BROWSER_TTL and CF_EDGE_TTL")
+    command.add_argument("--set", action="store_true", help="set TTLs from CLOUDFLARE_BROWSER_TTL and CLOUDFLARE_EDGE_TTL")
     command.set_defaults(handler=_cache_ttl)
     return root
 

@@ -40,9 +40,9 @@ have() {
 
 fetch() {
     if have curl; then
-        curl -fsSL "$1" -o "$2"
+        curl -fsSL "$1" -o "$2" || die "could not download $1"
     elif have wget; then
-        wget -qO "$2" "$1"
+        wget -qO "$2" "$1" || die "could not download $1"
     else
         die "needs curl or wget"
     fi
@@ -131,7 +131,7 @@ sha256() {
 install_tar() {
     [ -n "$VERSION" ] || VERSION=$(latest)
     [ -n "$VERSION" ] || die "could not find the latest version"
-    file="${ID}_${VERSION}_${ARCH}.tar.gz"
+    file="${ID}_${VERSION}_linux_${ARCH}.tar.gz"
     if [ -n "$TAR_RELEASES" ]; then
         base=$TAR_RELEASES
         sums=$base/$file.sha256
