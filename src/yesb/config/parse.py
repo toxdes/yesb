@@ -211,7 +211,7 @@ class _Parser:
                 return table.fail(name, "must be a safe object prefix")
         return value
 
-    def archs(self, table, name, default=("linux/amd64",)):
+    def archs(self, table, name, default):
         platforms = table.str_list(name, default)
         if platforms is _INVALID:
             return ()
@@ -330,12 +330,12 @@ class _Parser:
         lint.close()
         return tuple(overrides)
 
-    def build(self, table):
+    def build(self, table, builds):
         return Build(
             dockerfile=self.path(table, "dockerfile", "Dockerfile"),
             context=self.path(table, "context", ".", kind="directory", allow_root=True),
             output_dir=self.path(table, "output_dir", "dist"),
-            archs=self.archs(table, "platforms"),
+            archs=self.archs(table, "platforms", _REQUIRED if builds else ("linux/amd64",)),
             args=table.scalars("args"),
         )
 
@@ -491,7 +491,7 @@ class _Parser:
                 artifacts[INSTALL_SCRIPT] = Artifact(INSTALL_SCRIPT, f"{project.id}-install.sh", format="install")
         for section in PLATFORM_SECTIONS:
             ids = tuple(artifact_id for artifact_id in artifacts if artifact_id.startswith(f"{section}."))
-            if ids:
+            if sections.get(section):
                 self.names[section] = ids
                 self.names.update({artifact_id: (artifact_id,) for artifact_id in ids})
         if INSTALL_SCRIPT in artifacts:
@@ -528,13 +528,13 @@ class _Parser:
             entry.close()
         return artifacts
 
-    def bucket(self, table, project):
+    def bucket(self, table, project, repositories):
         url = table.str("url", _REQUIRED)
         if isinstance(url, str) and not url.startswith("https://"):
             url = table.fail("url", "must be an https:// URL")
         return Bucket(
             url=url,
-            origin=table.str("origin", project.id, pattern=SAFE_IDENTIFIER),
+            origin=table.str("origin", _REQUIRED if repositories else project.id, pattern=SAFE_IDENTIFIER),
             label=_single_line(table, "label", project.name),
             prefix=self.object_prefix(table, "prefix", "releases"),
             artifacts=self.store_artifacts(table, required=False),
@@ -543,7 +543,7 @@ class _Parser:
     def github(self, table, project):
         url = GITHUB_URL.fullmatch(project.repository) if isinstance(project.repository, str) else None
         repository = table.str("repository", url.group(1) if url else _REQUIRED, pattern=GITHUB_REPOSITORY)
-        tag = table.str("tag", "v{version}")
+        tag = table.str("tag", _REQUIRED)
         template = tag
         if isinstance(tag, str):
             tag = _render(table, "tag", tag, project.version)
@@ -797,7 +797,8 @@ def parse_config(data, root, path="release.toml"):
         if top.has(name):
             top.read.add(name)
             problems.append(message)
-    build = section("build", parser.build) or parser.build(_Table({}, "build", problems))
+    builds = any(top.has(name) for name in PLATFORM_SECTIONS)
+    build = section("build", parser.build, builds) or parser.build(_Table({}, "build", problems), builds)
     package = parser.package(top, project.id)
     deb = section("deb", parser.deb, project.id)
     rpm = section("rpm", parser.rpm, project.id)
@@ -814,7 +815,7 @@ def parse_config(data, root, path="release.toml"):
     install_script = install_table and parser.install_script(install_table)
     if install_table is not None:
         install_table.close()
-    bucket = section("bucket", parser.bucket, project)
+    bucket = section("bucket", parser.bucket, project, any(s and s.repository for s in (deb, rpm, apk)))
     github = section("github", parser.github, project)
     helper_images = parser.helper_images(top.table("helper_images"))
     aur = section("aur", parser.aur, project)

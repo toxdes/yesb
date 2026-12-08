@@ -21,6 +21,7 @@ artifacts = ["rpm"]
 
 [bucket]
 url = "https://packages.example.com"
+origin = "example"
 
 [rpm.repository]
 from = "bucket"

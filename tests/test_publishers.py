@@ -60,7 +60,7 @@ class BucketTests(unittest.TestCase):
 
     def test_the_install_script_is_replaced_when_it_changes(self):
         toml = (
-            '\n[archive]\n\n[bucket]\nurl = "https://downloads.example.com"\nartifacts = ["archive", "install_script"]\n'
+            '\n[build]\nplatforms = ["linux/amd64"]\n\n[archive]\n\n[bucket]\nurl = "https://downloads.example.com"\nartifacts = ["archive", "install_script"]\n'
             '\n[install_script]\nfrom = "bucket"\n'
         )
         files = {"dist/example_1.2.3_linux_amd64.tar.gz": "tar", "dist/example-install.sh": "#!/bin/sh\n"}
@@ -394,6 +394,9 @@ HISTORY = f"""description = "An example"
 maintainer = "Example <example@example.com>"
 license = "MIT"
 
+[build]
+platforms = ["linux/amd64"]
+
 [deb]
 
 [github]
@@ -403,6 +406,7 @@ artifacts = ["deb"]
 
 [bucket]
 url = "https://packages.example.com"
+origin = "repo_origin"
 
 [deb.repository]
 from = "bucket"
@@ -502,6 +506,9 @@ class HistoryTests(unittest.TestCase):
 SHARED = f"""description = "An example"
 maintainer = "Example <example@example.com>"
 license = "MIT"
+
+[build]
+platforms = ["linux/amd64"]
 
 [deb]
 

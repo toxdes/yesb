@@ -109,6 +109,7 @@ platforms = ["linux/arm64", "linux/amd64"]
 
 [bucket]
 url = "https://packages.example.com"
+origin = "example"
 
 [rpm.repository]
 from = "bucket"

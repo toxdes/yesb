@@ -26,7 +26,8 @@ release = "2"
 [archive]
 """
 AUR_IMAGE = '\n[helper_images]\naur = "example/aur@sha256:' + "a" * 64 + '"\n'
-BUCKET = '\n[bucket]\nurl = "https://packages.example.com"\n'
+BUCKET = '\n[bucket]\nurl = "https://packages.example.com"\norigin = "repo_origin"\n'
+ARCHIVE = '\n[build]\nplatforms = ["linux/amd64"]\n\n[archive]\n'
 
 
 class ConfigTests(unittest.TestCase):
@@ -255,7 +256,7 @@ reason = "y"
         self.assertEqual(problems, ["aur.bin.from: [bucket] artifacts must include archive"])
 
     def test_install_script_is_an_artifact_that_downloads_the_archive(self):
-        toml = '\n[archive]\n' + BUCKET + 'artifacts = ["archive", "install_script"]\n\n[install_script]\nfrom = "bucket"\n'
+        toml = ARCHIVE + BUCKET + 'artifacts = ["archive", "install_script"]\n\n[install_script]\nfrom = "bucket"\n'
         config = Project(self, toml).config()
         self.assertEqual(config.artifacts["install_script"].file, "example-install.sh")
         self.assertEqual(config.install_script.download_from, "bucket")
@@ -267,34 +268,45 @@ reason = "y"
     def test_github_release_defaults_repository_from_project(self):
         toml = (
             'repository = "https://github.com/Owner/my.app.git"\n'
-            '\n[archive]\n\n[github]\ntag = "v{version}"\nartifacts = ["archive"]\n'
+            + ARCHIVE + '\n[github]\ntag = "v{version}"\nartifacts = ["archive"]\n'
         )
         github = Project(self, toml).config().github
         self.assertEqual(
             (github.repository, github.tag, github.artifacts), ("Owner/my.app", "v1.2.3", ("archive.amd64",))
         )
 
-    def test_github_tag_defaults_to_v_version(self):
-        toml = '\n[archive]\n\n[github]\nrepository = "o/r"\nartifacts = ["archive"]\n'
-        github = Project(self, toml).config().github
-        self.assertEqual((github.tag_template, github.tag), ("v{version}", "v1.2.3"))
+    def test_choices_that_ship_a_release_have_no_default(self):
+        toml = (
+            '\n[deb]\n' + BUCKET.replace('origin = "repo_origin"\n', "")
+            + '\n[deb.repository]\nfrom = "bucket"\n\n[github]\nrepository = "o/r"\nartifacts = ["deb"]\n'
+        )
+        self.assertEqual(
+            self.problems(PACKAGES.split("[build]")[0] + toml),
+            ["build.platforms: required", "bucket.origin: required", "github.tag: required"],
+        )
+        config = Project(self, BUCKET.replace('origin = "repo_origin"\n', "")).config()
+        self.assertEqual((config.build.archs, config.origin), ((Arch.AMD64,), "example"))
 
     def test_github_release_needs_repository_and_known_names(self):
         problems = self.problems('repository = "https://git.example.com/x"\n\n[github]\nartifacts = ["windows"]\n')
         self.assertEqual(
             problems,
-            ["github.repository: required", "github.artifacts: 'windows' is not defined; defined: (none)"],
+            [
+                "github.repository: required",
+                "github.tag: required",
+                "github.artifacts: 'windows' is not defined; defined: (none)",
+            ],
         )
         self.assertEqual(
             self.problems(
-                '\n[archive]\n\n[github]\nrepository = "o/r"\ntag = "v{version}..x"\nartifacts = ["archive"]\n'
+                ARCHIVE + '\n[github]\nrepository = "o/r"\ntag = "v{version}..x"\nartifacts = ["archive"]\n'
             ),
             ["github.tag: not a valid tag: 'v1.2.3..x'"],
         )
 
     def test_channels_download_from_the_github_release(self):
         toml = (
-            '\n[archive]\n\n[github]\nrepository = "o/r"\ntag = "release-{version}"\nartifacts = ["archive"]\n'
+            ARCHIVE + '\n[github]\nrepository = "o/r"\ntag = "release-{version}"\nartifacts = ["archive"]\n'
             '\n[install_script]\nfrom = "github"\n'
         )
         config = Project(self, toml).config()
@@ -305,7 +317,7 @@ reason = "y"
 
     def test_github_history_needs_the_packages_on_github(self):
         repository = BUCKET + '\n[rpm.repository]\nfrom = "bucket"\nhistory = "github"\n'
-        toml = PACKAGES + '\n[github]\nrepository = "o/r"\nartifacts = ["rpm.amd64"]\n' + repository
+        toml = PACKAGES + '\n[github]\nrepository = "o/r"\ntag = "v{version}"\nartifacts = ["rpm.amd64"]\n' + repository
         self.assertEqual(self.problems(toml), ["rpm.repository.history: [github] artifacts must include rpm"])
         for history, message in (("all", "must be one of: bucket, github"), ("direct", "renamed to bucket")):
             toml = PACKAGES + BUCKET + f'\n[rpm.repository]\nfrom = "bucket"\nhistory = "{history}"\n'

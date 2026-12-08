@@ -20,6 +20,9 @@ REPOS = """description = "An example"
 maintainer = "Ex Ample <ex@example.com>"
 license = "MIT"
 
+[build]
+platforms = ["linux/amd64"]
+
 [deb]
 
 [rpm]
@@ -28,6 +31,7 @@ license = "MIT"
 
 [bucket]
 url = "https://packages.example.com/"
+origin = "example"
 artifacts = ["archive"]
 
 [deb.repository]
@@ -50,6 +54,9 @@ from = "bucket"
 """
 
 GITHUB = """
+[build]
+platforms = ["linux/amd64"]
+
 [archive]
 
 [github]
@@ -127,7 +134,7 @@ class TarballTests(unittest.TestCase):
 
     def run_script(self, files, *args, env=None):
         url = self.serve(files)
-        config = Project(self, '\n[archive]\n\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n'
+        config = Project(self, '\n[build]\nplatforms = ["linux/amd64"]\n\n[archive]\n\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n'
                          '\n[install_script]\nfrom = "bucket"\n').config()
         script = install.script(config).replace("https://packages.example.com", url)
         prefix = Path(tempfile.mkdtemp())

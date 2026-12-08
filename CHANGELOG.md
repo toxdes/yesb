@@ -29,6 +29,7 @@
   - `provides` and `conflicts` move into `[aur.git]` and `[aur.bin]`. They now apply to that package only.
 - `R2_REGION` is `AWS_DEFAULT_REGION`. Storage also reads `AWS_PROFILE` and `~/.aws`, and `AWS_ENDPOINT_URL` is optional, so AWS S3 works without it.
 - Versions start with a digit. Remove a leading `v` from the version file. `[github].tag` adds it.
+- `[github] tag`, `[build] platforms`, and `[bucket] origin` have no default. Set `tag = "v{version}"`. Set `platforms` when the file declares `[deb]`, `[rpm]`, `[apk]`, `[archive]`, or `[appimage]`. The old default was `["linux/amd64"]`. Set `origin` when the file declares a repository. The old default was `project.id`.
 - `~` is not allowed in versions. Write pre-releases as `2.3.4-rc1`.
 - `[homebrew.archives]` keys name the OS: `x86_64`, `arm64`, and `universal` are `macos_amd64`, `macos_arm64`, and `macos`. Before, Homebrew on Linux installed the macOS archive. Add `linux = "archive"` to support it.
 - `[package.appimage]` is `[appimage]`, which turns on the AppImage build. `[[package.lint.overrides]]` is `[[lint.overrides]]`. `[package]` is removed.
@@ -44,7 +45,6 @@
 - `yesb publish github`.
 - `history = "bucket"` or `"github"` in a repository keeps old versions installable. `[apk.repository]` takes `"bucket"` only.
 - `yesb ci init`.
-- `[github].tag` defaults to `v{version}`.
 - Pre-releases such as `2.3.4-rc1` sort before `2.3.4` in apt, dnf, and pacman. AUR `[aur.source]` recipes can pin `#tag=v${_version}`.
 - APT and RPM repositories also publish the key as `pubkey.asc`, and RPM repositories publish `<origin>.repo`. `pubkey.gpg` stays. No action needed.
 - `yesb plan` blocks when projects sharing a repository use different `origin` or `label`.

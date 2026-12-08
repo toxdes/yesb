@@ -20,12 +20,16 @@ description = "An example"
 maintainer = "Example <example@example.com>"
 license = "MIT"
 
+[build]
+platforms = ["linux/amd64"]
+
 [deb]
 
 [rpm]
 
 [bucket]
 url = "https://packages.example.com"
+origin = "example"
 
 [deb.repository]
 from = "bucket"

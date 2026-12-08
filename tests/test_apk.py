@@ -22,6 +22,9 @@ maintainer = "Ex Ample <ex@example.com>"
 license = "MIT"
 homepage = "https://example.com"
 
+[build]
+platforms = ["linux/amd64"]
+
 [apk]
 depends = ["so:libc.musl-x86_64.so.1"]
 

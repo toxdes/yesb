@@ -164,10 +164,14 @@ RPM_PROJECT = f"""description = "An example"
 maintainer = "Example <example@example.com>"
 license = "MIT"
 
+[build]
+platforms = ["linux/amd64"]
+
 [rpm]
 
 [bucket]
 url = "https://packages.example.com"
+origin = "example"
 
 [rpm.repository]
 from = "bucket"

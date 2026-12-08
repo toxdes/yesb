@@ -67,7 +67,7 @@ time. Directories have mode `0755`.
 dockerfile = "Dockerfile"       # default
 context = "."                   # default
 output_dir = "dist"             # default
-platforms = ["linux/amd64"]     # default; also linux/arm64
+platforms = ["linux/amd64", "linux/arm64"]  # required to build a package or archive
 
 [build.args]
 EXAMPLE = "value"
@@ -237,14 +237,14 @@ build.
 ```toml
 [bucket]
 url = "https://packages.example.com"
-origin = "<origin>"             # repository name; default: project.id
+origin = "<origin>"             # repository name; required with a repository
 label = "<display_name>"        # default: project.name, else project.id
 prefix = "releases"             # default
 artifacts = ["archive", "install_script", "windows"]
 
 [github]
 repository = "<owner>/<repo>"   # default: [project].repository on github.com
-tag = "v{version}"              # default; {version} is the only placeholder
+tag = "v{version}"              # required; {version} is the only placeholder
 artifacts = ["deb", "rpm", "archive", "install_script", "windows"]
 ```
 
