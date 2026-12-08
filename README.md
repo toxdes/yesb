@@ -75,6 +75,7 @@ aur
 ```
 
 Every key is in the [`release.toml` reference](skills/yesb/references/release-toml.md).
+`yesb config` prints `release.toml` with every default written in.
 
 ## Targets
 

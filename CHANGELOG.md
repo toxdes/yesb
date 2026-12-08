@@ -42,6 +42,7 @@
 - `yesb publish` prints each object as it lands, with an upload progress bar on a terminal.
 - `yesb check` also checks the Buildx platforms and the signing keys in `GPG_KEY_ID` and `APK_PRIVATE_KEY_FILE`. It warns when a key is unset.
 - `yesb init` writes `release.toml` from a few questions, or from flags with `--yes`.
+- `yesb config` prints `release.toml` with every default written in, marked `# default`.
 - `yesb publish github`.
 - `history = "bucket"` or `"github"` in a repository keeps old versions installable. `[apk.repository]` takes `"bucket"` only.
 - `yesb ci init`.

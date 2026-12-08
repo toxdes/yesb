@@ -18,6 +18,9 @@ Rules:
 - Paths are relative to the directory of `release.toml` and stay inside it.
 - Package destinations are absolute paths without `..`.
 
+`yesb config` prints the file with every default written in, marked
+`# default`.
+
 ## Project
 
 ```toml

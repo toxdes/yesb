@@ -96,6 +96,57 @@ class PlanAndPublishCommandTests(unittest.TestCase):
         self.assertIn("dockr: unknown key (did you mean 'docker'?)", stderr)
 
 
+
+class ConfigCommandTests(unittest.TestCase):
+    TOML = """description = "An example"
+maintainer = "Example <example@example.com>"
+license = "MIT"
+
+[build]
+platforms = ["linux/amd64"]
+
+[deb]
+
+[bucket]
+url = "https://packages.example.com"
+origin = "repo_origin"
+
+[deb.repository]
+from = "bucket"
+suite = "main"
+
+[[lint.overrides]]
+tool = "lintian"
+tag = "some-tag"
+reason = "a reason"
+"""
+
+    def show(self, project):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(main(["-C", str(project.root), "config"]), 0)
+        return stdout.getvalue()
+
+    def test_prints_every_default_marked_and_what_the_file_sets_unmarked(self):
+        output = self.show(Project(self, self.TOML))
+        for line in (
+            'suite = "main"\n',
+            'origin = "repo_origin"\n',
+            'component = "main"  # default\n',
+            'prefix = "releases"  # default\n',
+            'dockerfile = "Dockerfile"  # default\n',
+            '[[lint.overrides]]\ntool = "lintian"\n',
+        ):
+            self.assertIn(line, output)
+        self.assertNotIn("[lint]\n", output)
+
+    def test_the_output_is_a_release_toml_for_the_same_config(self):
+        project = Project(self, self.TOML)
+        before = project.config()
+        (project.root / "release.toml").write_text(self.show(project))
+        self.assertEqual(project.config(), before)
+
+
 CHECK_PROJECT = f"""description = "An example"
 maintainer = "Example <example@example.com>"
 license = "MIT"

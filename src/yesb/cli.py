@@ -10,7 +10,7 @@ from yesb import __version__, ci, init
 from yesb.apk import KEY_ENV as APK_KEY_ENV
 from yesb.apk import signer_from_env as apk_signer
 from yesb.build import build
-from yesb.config import ConfigError, load_config
+from yesb.config import ConfigError, load_config, resolved_toml
 from yesb.config.model import Arch
 from yesb.env import load_env_file
 from yesb.lint import lint, unaccepted
@@ -124,6 +124,10 @@ def _init(args):
         return 130
 
 
+def _show_config(args):
+    print(resolved_toml(Path(args.directory) / "release.toml"), end="")
+
+
 def _serve(args):
     module = {"apt": apt, "rpm": rpm, "apk": apk}[args.repository]
     with tempfile.TemporaryDirectory(prefix=f"yesb-serve-{args.repository}-") as workdir:
@@ -146,6 +150,9 @@ def parser():
 
     command = commands.add_parser("check", help="validate release.toml, tools, build platforms, and signing keys")
     command.set_defaults(handler=_check)
+
+    command = commands.add_parser("config", help="print release.toml with every default written in")
+    command.set_defaults(handler=_show_config)
 
     command = commands.add_parser("build", help="build packages and artifacts into the output directory")
     command.set_defaults(handler=_build)

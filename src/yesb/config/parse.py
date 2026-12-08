@@ -44,6 +44,7 @@ from yesb.config.model import (
     RpmRepository,
     apk_version,
 )
+from yesb.config.show import render
 from yesb.helpers.images import DEFAULT_IMAGES
 from yesb.paths import safe_object_path
 
@@ -79,12 +80,13 @@ class ConfigError(Exception):
 
 
 class _Table:
-    """A TOML table that records type errors and rejects keys nobody read."""
+    """A TOML table that records type errors and defaults, and rejects keys nobody read."""
 
-    def __init__(self, data, label, problems):
+    def __init__(self, data, label, problems, defaults):
         self.data = data
         self.label = label
         self.problems = problems
+        self.defaults = defaults
         self.read = set()
 
     def key(self, name):
@@ -102,6 +104,8 @@ class _Table:
         if name not in self.data:
             if default is _REQUIRED:
                 return self.fail(name, "required")
+            if default is not None and default not in ((), [], {}):
+                self.defaults.append((self.label, name, default))
             return default
         value = self.data[name]
         if not isinstance(value, kind) or isinstance(value, bool) != (kind is bool):
@@ -145,7 +149,7 @@ class _Table:
         value = self._get(name, dict, "a table", None)
         if not isinstance(value, dict):
             return None
-        return _Table(value, self.key(name), self.problems)
+        return _Table(value, self.key(name), self.problems, self.defaults)
 
     def tables(self, name):
         values = self._get(name, list, "an array of tables", [])
@@ -157,7 +161,7 @@ class _Table:
             if not isinstance(value, dict):
                 self.problems.append(f"{label}: must be a table")
                 continue
-            tables.append(_Table(value, label, self.problems))
+            tables.append(_Table(value, label, self.problems, self.defaults))
         return tables
 
     def close(self):
@@ -169,9 +173,10 @@ class _Table:
 
 
 class _Parser:
-    def __init__(self, root, problems):
+    def __init__(self, root, problems, defaults):
         self.root = root
         self.problems = problems
+        self.defaults = defaults
         self.names = {}
         self.uses = []
 
@@ -229,7 +234,7 @@ class _Parser:
         return tuple(archs)
 
     def helper_images(self, table):
-        table = table or _Table({}, "helper_images", self.problems)
+        table = table or _Table({}, "helper_images", self.problems, self.defaults)
         images = {}
         for name, default in (("apt", "deb"), ("rpm", "rpm"), ("aur", "aur")):
             value = table.str(name, DEFAULT_IMAGES[default])
@@ -512,7 +517,7 @@ class _Parser:
             if artifact_id.split(".", 1)[0] in reserved:
                 self.problems.append(f"{label}: names starting with {', '.join(reserved)} are reserved")
                 continue
-            entry = _Table(value, label, self.problems)
+            entry = _Table(value, label, self.problems, self.defaults)
             file = entry.str("file", _REQUIRED)
             if isinstance(file, str):
                 file = _render(entry, "file", file, version)
@@ -745,17 +750,28 @@ def _single_line(table, name, default):
     return value
 
 
-def load_config(path):
-    """Read and validate a release.toml file."""
-    path = Path(path).resolve()
+def _read(path):
     try:
         with path.open("rb") as file:
-            data = tomllib.load(file)
+            return tomllib.load(file)
     except FileNotFoundError:
         raise ConfigError(path, ["not found"]) from None
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(path, [str(error)]) from None
-    return parse_config(data, path.parent, path)
+
+
+def load_config(path):
+    """Read and validate a release.toml file."""
+    path = Path(path).resolve()
+    return parse_config(_read(path), path.parent, path)
+
+
+def resolved_toml(path):
+    """Validate release.toml and return it with every default written in."""
+    path = Path(path).resolve()
+    data, defaults = _read(path), []
+    parse_config(data, path.parent, path, defaults)
+    return render(data, defaults)
 
 
 REMOVED_SECTIONS = {
@@ -768,9 +784,11 @@ REMOVED_SECTIONS = {
 }
 
 
-def parse_config(data, root, path="release.toml"):
+def parse_config(data, root, path="release.toml", defaults=None):
+    """Validate release.toml data. defaults, when given, collects (table, key, value) for each default applied."""
     problems = []
-    top = _Table(data, "", problems)
+    defaults = [] if defaults is None else defaults
+    top = _Table(data, "", problems, defaults)
     pin = top.str("yesb", _REQUIRED)
     if isinstance(pin, str) and pin != __version__:
         raise ConfigError(
@@ -781,7 +799,7 @@ def parse_config(data, root, path="release.toml"):
     if project_table is None:
         raise ConfigError(path, ["project: required"])
 
-    parser = _Parser(root.resolve(), problems)
+    parser = _Parser(root.resolve(), problems, defaults)
     project = parser.project(project_table)
     project_table.close()
 
@@ -798,7 +816,7 @@ def parse_config(data, root, path="release.toml"):
             top.read.add(name)
             problems.append(message)
     builds = any(top.has(name) for name in PLATFORM_SECTIONS)
-    build = section("build", parser.build, builds) or parser.build(_Table({}, "build", problems), builds)
+    build = section("build", parser.build, builds) or parser.build(_Table({}, "build", problems, defaults), builds)
     package = parser.package(top, project.id)
     deb = section("deb", parser.deb, project.id)
     rpm = section("rpm", parser.rpm, project.id)
