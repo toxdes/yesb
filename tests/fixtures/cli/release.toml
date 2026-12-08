@@ -12,6 +12,9 @@ homepage = "https://example.com/greet"
 license = "MIT"
 license_file = "LICENSE"
 
+[build]
+platforms = ["linux/amd64"]
+
 [[lint.overrides]]
 tool = "lintian"
 tag = "shared-library-lacks-prerequisites"

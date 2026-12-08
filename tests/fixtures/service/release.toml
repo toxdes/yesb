@@ -12,6 +12,9 @@ long_description = """
 Hello runs as its own system user and writes a greeting.
 It ships a systemd unit, a configuration file, and a manual page."""
 
+[build]
+platforms = ["linux/amd64"]
+
 [[lint.overrides]]
 tool = "rpmlint"
 tag = "tmpfile-not-in-filelist"
