@@ -1,4 +1,4 @@
-yesb = "0.1.0"
+yesb = "0.2.0"
 
 [project]
 id = "hello"
