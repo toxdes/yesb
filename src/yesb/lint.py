@@ -62,10 +62,9 @@ def lint(config):
     """Lint every built deb and rpm and every AUR recipe; return the findings and the tools that ran."""
     findings, tools = [], set()
     built = config.built()
-    for format, linter, section in (("deb", LINTIAN, config.deb), ("rpm", RPMLINT, config.rpm)):
+    for format, linter, image in (("deb", LINTIAN, config.helper_images.apt), ("rpm", RPMLINT, config.helper_images.rpm)):
         ids = [artifact.id for artifact in built if artifact.format == format]
         if ids:
-            image = section.helper_image
             require_helper_code(image)
             tools.add(linter.tool)
             for path in config.output_paths(ids):
@@ -77,7 +76,7 @@ def lint(config):
                 path = Path(workdir) / name / "PKGBUILD"
                 path.parent.mkdir()
                 path.write_text(pkgbuild)
-                findings += NAMCAP.run(config.aur.srcinfo_helper_image, path, name)
+                findings += NAMCAP.run(config.helper_images.aur, path, name)
     return findings, tools
 
 

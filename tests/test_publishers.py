@@ -13,7 +13,8 @@ from support import MemoryBucket, MemoryReleases, Project
 from yesb.config import ConfigError
 
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
-from yesb.publish import apt, direct, github, repository, rpm
+from yesb.publish import apt, github, repository, rpm
+from yesb.publish import bucket as bucket_target
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
 from yesb.publish.repository import release_marker_key, release_state
@@ -26,12 +27,15 @@ def context(test, config, bucket):
     return Context(config, workdir.name, bucket=bucket)
 
 
-ZIP = '\n[artifacts.zip]\nfile = "example-{version}.zip"\n\n[direct]\nartifacts = ["zip"]\n'
+ZIP = (
+    '\n[artifacts.zip]\nfile = "example-{version}.zip"\n'
+    '\n[bucket]\nurl = "https://downloads.example.com"\nartifacts = ["zip"]\n'
+)
 
 
-class DirectTests(unittest.TestCase):
+class BucketTests(unittest.TestCase):
     def plan(self, project, bucket):
-        return direct.plan(context(self, project.config(), bucket))
+        return bucket_target.plan(context(self, project.config(), bucket))
 
     def test_publishing_twice_converges_to_no_changes(self):
         project = Project(self, ZIP, files={"dist/example-1.2.3.zip": "archive"})
@@ -53,6 +57,19 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(bucket.objects["releases/example.latest"], b"1.2.3\n")
         self.assertFalse(second.changed)
         self.assertEqual(second.blockers, [])
+
+    def test_the_install_script_is_replaced_when_it_changes(self):
+        toml = (
+            '\n[archive]\n\n[bucket]\nurl = "https://downloads.example.com"\nartifacts = ["archive", "install_script"]\n'
+            '\n[install_script]\nfrom = "bucket"\n'
+        )
+        files = {"dist/example_1.2.3_linux_amd64.tar.gz": "tar", "dist/example-install.sh": "#!/bin/sh\n"}
+        project = Project(self, toml, files=files)
+        for published, change in ((None, Change.ADD), (b"#!/bin/sh\n", Change.KEEP), (b"old", Change.CHANGE)):
+            objects = {} if published is None else {"releases/example-install.sh": published}
+            actions = self.plan(project, MemoryBucket(objects)).actions
+            script = next(action for action in actions if action.key == "releases/example-install.sh")
+            self.assertEqual((script.change, script.headers["CacheControl"]), (change, "no-cache"))
 
     def test_a_different_file_under_a_published_name_blocks(self):
         project = Project(self, ZIP, files={"dist/example-1.2.3.zip": "rebuilt"})
@@ -276,17 +293,13 @@ file = "example-{version}-macos-x86_64.zip"
 [artifacts."macos.arm64"]
 file = "example-{version}-macos-arm64.zip"
 
-[direct]
+[bucket]
+url = "https://downloads.example.com"
 artifacts = ["macos.amd64", "macos.arm64"]
-
-[downloads]
-from = "direct"
-
-[hosting]
-public_base_url = "https://downloads.example.com"
 
 [homebrew]
 tap = "example/tap"
+from = "bucket"
 formula = "example"
 archives = { macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }
 
@@ -321,10 +334,10 @@ class HomebrewTests(unittest.TestCase):
         toml = (
             HOMEBREW.replace(
                 'archives = { macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }',
-                'archives = { macos = "macos.amd64", linux_amd64 = "tar.amd64", linux_arm64 = "tar.arm64" }',
+                'archives = { macos = "macos.amd64", linux = "archive" }',
             )
-            .replace('artifacts = ["macos.amd64", "macos.arm64"]', 'artifacts = ["macos.amd64", "tar.amd64", "tar.arm64"]')
-            .replace("[artifacts.", '[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[artifacts.', 1)
+            .replace('artifacts = ["macos.amd64", "macos.arm64"]', 'artifacts = ["macos.amd64", "archive"]')
+            .replace("[artifacts.", '[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[archive]\n\n[artifacts.', 1)
         )
         files = {
             "dist/example-1.2.3-macos-x86_64.zip": "mac",
@@ -344,7 +357,7 @@ class HomebrewTests(unittest.TestCase):
         cases = [
             ('{ x86_64 = "macos.amd64", arm64 = "macos.arm64" }', "homebrew.archives.x86_64: renamed to macos_amd64"),
             ('{ macos_amd64 = "macos.amd64" }', "homebrew.archives: macOS needs macos_amd64 and macos_arm64"),
-            ('{ macos = "macos.amd64", linux_amd64 = "tar.amd64" }', "homebrew.archives: Linux needs linux_amd64 and linux_arm64"),
+            ('{ macos = "macos.amd64", linux_amd64 = "macos.arm64" }', "homebrew.archives: Linux needs linux_amd64 and linux_arm64"),
         ]
         for archives, message in cases:
             toml = HOMEBREW.replace('{ macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }', archives)
@@ -382,17 +395,17 @@ maintainer = "Example <example@example.com>"
 license = "MIT"
 
 [deb]
-helper_image = "example/apt@sha256:{"a" * 64}"
 
 [github]
 repository = "o/example"
 tag = "v{{version}}"
-artifacts = ["deb.amd64"]
+artifacts = ["deb"]
 
-[hosting]
-public_base_url = "https://packages.example.com"
+[bucket]
+url = "https://packages.example.com"
 
-[hosting.apt]
+[deb.repository]
+from = "bucket"
 history = "MODE"
 """
 
@@ -439,10 +452,10 @@ class HistoryTests(unittest.TestCase):
             ),
         )
 
-    def test_direct_keeps_versions_still_in_storage(self):
+    def test_bucket_keeps_versions_still_in_storage(self):
         existing = {"apt/pool/main/e/example/example_1.2.0_amd64.deb"}
 
-        history = self.history("direct", MemoryReleases(), existing)
+        history = self.history("bucket", MemoryReleases(), existing)
 
         self.assertEqual(history, stanza("1.2.0", "pool/main/e/example/example_1.2.0_amd64.deb", b"1.2"))
 
@@ -491,18 +504,19 @@ maintainer = "Example <example@example.com>"
 license = "MIT"
 
 [deb]
-helper_image = "example/apt@sha256:{"a" * 64}"
 
 [rpm]
-helper_image = "example/rpm@sha256:{"a" * 64}"
 
-[hosting]
-public_base_url = "https://packages.example.com"
+[bucket]
+url = "https://packages.example.com"
 origin = "repo_origin"
 label = "repo_label"
 
-[hosting.apt]
-[hosting.rpm]
+[deb.repository]
+from = "bucket"
+
+[rpm.repository]
+from = "bucket"
 """
 SHARED_FILES = {"dist/example_1.2.3_amd64.deb": "deb", "dist/example-1.2.3-1.x86_64.rpm": "rpm"}
 
@@ -531,7 +545,7 @@ class SharedRepositoryTests(unittest.TestCase):
         self.assertEqual(
             plan.blockers,
             [
-                "rpm/other_origin.repo exists, so this repository's [hosting] origin is 'other_origin', not 'repo_origin'; "
+                "rpm/other_origin.repo exists, so this repository's [bucket] origin is 'other_origin', not 'repo_origin'; "
                 "projects sharing a repository must use the same origin"
             ],
         )
@@ -545,10 +559,6 @@ class SharedRepositoryTests(unittest.TestCase):
             "gpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://packages.example.com/rpm/pubkey.asc\n",
         )
         self.assertIn("gpgcheck=0\n", rpm.repo_file(config, signed=False))
-
-    def test_origin_moved_out_of_hosting_apt(self):
-        with self.assertRaisesRegex(Exception, r"hosting.apt.origin: moved to \[hosting\] origin"):
-            Project(self, SHARED.replace("[hosting.apt]\n", '[hosting.apt]\norigin = "x"\n')).config()
 
 
 if __name__ == "__main__":

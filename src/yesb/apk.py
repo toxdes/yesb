@@ -3,7 +3,7 @@
 An .apk is three gzip streams: a signature tar, a control tar holding
 .PKGINFO, and a data tar of the installed files. The signature is RSA-SHA256
 over the gzipped control stream; APKINDEX.tar.gz is signed the same way over
-the whole gzipped index. Keys are named after [hosting] origin.
+the whole gzipped index. Keys are named after [bucket] origin.
 """
 
 import base64

@@ -39,7 +39,7 @@ def generate_formula(config, archives):
             if archive.os != system:
                 continue
             source = [
-                f"url {ruby_string(config.downloads.url(archive.artifact))}",
+                f"url {ruby_string(config.download_url(homebrew.download_from, archive.artifact))}",
                 f"sha256 {ruby_string(compute_hashes(path)[2])}",
             ]
             if archive.cpu is None:

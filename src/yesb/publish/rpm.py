@@ -75,7 +75,7 @@ def history_locations(context, existing_metadata, existing):
     createrepo reuses its record without the payload.
     """
     config = context.config
-    prefix, mode = config.hosting.rpm.prefix, config.hosting.rpm.history
+    prefix, mode = config.rpm.repository.prefix, config.rpm.repository.history
     if existing_metadata is None:
         return []
     kept = []
@@ -86,7 +86,7 @@ def history_locations(context, existing_metadata, existing):
         if href.startswith(f"{ARCHIVE}/"):
             if mode == "github":
                 kept.append(href)
-        elif mode == "direct":
+        elif mode == "bucket":
             if f"{prefix}/{href}" in existing:
                 kept.append(href)
         elif archived(context, release_version(package["version"]), href, package["sha256"]):
@@ -98,13 +98,13 @@ def history_locations(context, existing_metadata, existing):
 
 def repo_file(config, signed):
     """The .repo file users add with dnf config-manager addrepo --from-repofile=<url>."""
-    url = f"{config.hosting.public_base_url.rstrip('/')}/{config.hosting.rpm.prefix}"
+    url = f"{config.bucket.url.rstrip('/')}/{config.rpm.repository.prefix}"
     check = f"gpgcheck=1\nrepo_gpgcheck=1\ngpgkey={url}/pubkey.asc\n" if signed else "gpgcheck=0\n"
-    return f"[{config.hosting.origin}]\nname={config.hosting.label}\nbaseurl={url}\nenabled=1\n{check}"
+    return f"[{config.bucket.origin}]\nname={config.bucket.label}\nbaseurl={url}\nenabled=1\n{check}"
 
 
 def write_repo_file(config, repo, signed):
-    key = f"{config.hosting.rpm.prefix}/{config.hosting.origin}.repo"
+    key = f"{config.rpm.repository.prefix}/{config.bucket.origin}.repo"
     (repo / key).write_text(repo_file(config, signed))
     return key
 
@@ -127,11 +127,11 @@ def stage(config, repo, existing_package_keys, existing_metadata, history=()):
     repo.mkdir()
     return prepare_repository(
         "rpm",
-        config.rpm.helper_image,
+        config.helper_images.rpm,
         repo,
         find_rpms(config),
         dict(
-            prefix=config.hosting.rpm.prefix,
+            prefix=config.rpm.repository.prefix,
             package_name=config.rpm.package_name,
             existing_package_keys=existing_package_keys,
             history=list(history),
@@ -142,14 +142,14 @@ def stage(config, repo, existing_package_keys, existing_metadata, history=()):
 
 
 def lock_key(config):
-    return f"{config.hosting.rpm.prefix}/.publish.lock"
+    return f"{config.rpm.repository.prefix}/.publish.lock"
 
 
 def plan(context):
     config = context.config
     if config.rpm is None:
         raise RuntimeError("rpm: add an [rpm] section")
-    prefix, package_name, version = config.hosting.rpm.prefix, config.rpm.package_name, config.project.version
+    prefix, package_name, version = config.rpm.repository.prefix, config.rpm.package_name, config.project.version
     result = Plan("rpm")
     packages = {f"{prefix}/{path.name}": path for path in find_rpms(config)}
     marker = release_marker_key(prefix, package_name, version)
@@ -162,15 +162,15 @@ def plan(context):
                 RpmEnvelope(path).verify_output(path, signer)
             except RuntimeError:
                 result.blockers.append(f"{path.name}: not signed by GPG_KEY_ID; run yesb build with it set")
-    history_mode = config.hosting.rpm.history
+    history_mode = config.rpm.repository.history
     if history_mode == "github":
         check_redirect(context, result, f"{prefix}/{ARCHIVE}", next(iter(packages.values())).name)
     for key in sorted(existing):
         if PurePosixPath(key).parent == PurePosixPath(prefix) and key.endswith(".repo"):
-            if key != f"{prefix}/{config.hosting.origin}.repo":
+            if key != f"{prefix}/{config.bucket.origin}.repo":
                 result.blockers.append(
-                    f"{key} exists, so this repository's [hosting] origin is {PurePosixPath(key).stem!r}, "
-                    f"not {config.hosting.origin!r}; projects sharing a repository must use the same origin"
+                    f"{key} exists, so this repository's [bucket] origin is {PurePosixPath(key).stem!r}, "
+                    f"not {config.bucket.origin!r}; projects sharing a repository must use the same origin"
                 )
     name = f"{package_name} {version}"
     if result.blockers or not plan_release(context, result, existing, packages, marker, name):
@@ -189,7 +189,7 @@ def plan(context):
         signer_from_env().verify(repomd.with_name("repomd.xml.asc"), repomd)
         manifest |= export_public_keys(gpg_key, repo, prefix)
         manifest.add(f"{prefix}/repodata/repomd.xml.asc")
-    if config.hosting.public_base_url:
+    if config.bucket.url:
         manifest.add(write_repo_file(config, repo, signed=bool(gpg_key)))
 
     result.actions += tree_uploads(
@@ -200,7 +200,7 @@ def plan(context):
         headers=upload_headers,
         immutable=lambda key: key.suffix == ".rpm",
     )
-    if history_mode != "direct":
+    if history_mode != "bucket":
         old = (key for key in existing_package_keys if rpm_package_name(key) == package_name)
         result.actions += [Delete(key) for key in old if key not in packages]
     result.actions.append(marker_upload(context, marker, name))
@@ -209,10 +209,10 @@ def plan(context):
 
 def serve_repository(config, workdir):
     """Serve this release alone for local install tests."""
-    if config.hosting.rpm is None:
-        raise RuntimeError("hosting.rpm: required for an RPM repository")
+    if not (config.rpm and config.rpm.repository):
+        raise RuntimeError("rpm.repository: required for an RPM repository")
     stage(config, workdir / "repo", [], None)
-    prefix, package_name = config.hosting.rpm.prefix, config.rpm.package_name
+    prefix, package_name = config.rpm.repository.prefix, config.rpm.package_name
     serve(
         workdir / "repo",
         lambda port: [

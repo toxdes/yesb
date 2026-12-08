@@ -34,9 +34,10 @@ def ssh_hosts(config):
 def secrets(config):
     """Repository secrets the workflow reads, in the order a project sets them."""
     names = []
-    if config.direct or config.hosting.apt or config.hosting.rpm or config.hosting.apk:
+    repositories = [name for name, _, _ in config.repositories()]
+    if (config.bucket and config.bucket.artifacts) or repositories:
         names += STORAGE
-    if config.rpm or config.hosting.apt or config.hosting.rpm:
+    if config.rpm or {"apt", "rpm"} & set(repositories):
         names += ["GPG_PRIVATE_KEY", "GPG_KEY_ID", "GPG_PASSPHRASE"]
     if config.apk:
         names.append("APK_PRIVATE_KEY")

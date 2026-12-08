@@ -80,9 +80,9 @@ class Layout:
     """Where this project's packages live in the shared repository."""
 
     def __init__(self, config):
-        apt = config.hosting.apt
+        apt = config.deb and config.deb.repository
         if apt is None:
-            raise RuntimeError("hosting.apt: required for an APT repository")
+            raise RuntimeError("deb.repository: required for an APT repository")
         self.prefix, self.suite, self.component = apt.prefix, apt.suite, apt.component
         self.package_name = config.deb.package_name
         self.version = config.project.version
@@ -96,11 +96,11 @@ ARCHIVE = "pool/gh"
 def history_stanzas(context, layout, index, existing):
     """This project's earlier entries that stay installable, as index text.
 
-    direct keeps entries whose package is still stored. github keeps archived
+    bucket keeps entries whose package is still stored. github keeps archived
     entries and archives each stored one whose GitHub release holds the same
     file; the rest are dropped.
     """
-    mode = context.config.hosting.apt.history
+    mode = context.config.deb.repository.history
     kept = []
     for (package, _, version), stanza in parse_packages(index).items():
         if package != layout.package_name or version == package_version(layout.version):
@@ -109,7 +109,7 @@ def history_stanzas(context, layout, index, existing):
         if filename.startswith(f"{ARCHIVE}/"):
             if mode == "github":
                 kept.append(stanza)
-        elif mode == "direct":
+        elif mode == "bucket":
             if f"{layout.prefix}/{filename}" in existing:
                 kept.append(stanza)
         else:
@@ -129,8 +129,8 @@ def repository_options(config, existing_packages, history=None):
         suite=layout.suite,
         archs=layout.archs,
         package_name=layout.package_name,
-        origin=config.hosting.origin,
-        label=config.hosting.label,
+        origin=config.bucket.origin,
+        label=config.bucket.label,
         existing_packages=existing_packages,
         history=history or {},
     )
@@ -141,11 +141,11 @@ def stage(config, repo, existing_packages, history=None):
     check_tools("docker")
     repo.mkdir()
     options = repository_options(config, existing_packages, history)
-    return prepare_repository("apt", config.deb.helper_image, repo, find_debs(config), options)
+    return prepare_repository("apt", config.helper_images.apt, repo, find_debs(config), options)
 
 
 def lock_key(config):
-    return f"{config.hosting.apt.prefix}/.publish.lock"
+    return f"{config.deb.repository.prefix}/.publish.lock"
 
 
 def plan(context):
@@ -157,18 +157,18 @@ def plan(context):
     marker = release_marker_key(layout.prefix, layout.package_name, layout.version)
     existing = set(context.bucket.list(layout.prefix))
     gpg_key = signing_key(context, result)
-    history_mode = config.hosting.apt.history
+    history_mode = config.deb.repository.history
     if history_mode == "github":
         check_redirect(context, result, f"{layout.prefix}/{ARCHIVE}", debs[0].name)
     published = context.bucket.read_text_optional(f"{layout.prefix}/dists/{layout.suite}/Release")
     if published is not None:
         fields = dict(line.split(": ", 1) for line in published.splitlines() if ": " in line)
-        identity = {"Origin": config.hosting.origin, "Label": config.hosting.label}
+        identity = {"Origin": config.bucket.origin, "Label": config.bucket.label}
         for field, value in identity.items():
             if fields.get(field, value) != value:
                 result.blockers.append(
                     f"{layout.prefix}: published {field} is {fields[field]!r}, not {value!r}; "
-                    "projects sharing a repository must use the same [hosting] origin and label, "
+                    "projects sharing a repository must use the same [bucket] origin and label, "
                     "and changing them makes apt update fail for existing users"
                 )
     name = f"{layout.package_name} {layout.version}"
@@ -203,7 +203,7 @@ def plan(context):
         headers=upload_headers,
         immutable=lambda key: "pool" in key.parts,
     )
-    if history_mode != "direct":
+    if history_mode != "bucket":
         old = sorted(key for key in existing if key.startswith(f"{layout.pool}/") and key.endswith(".deb"))
         result.actions += [Delete(key) for key in old if key not in packages]
     result.actions.append(marker_upload(context, marker, name))

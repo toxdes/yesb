@@ -15,7 +15,7 @@ from yesb.plan import Change, Context
 from yesb.publish.aur import binary_recipe, generate_srcinfo, package_update, recipe, validate_relationships
 
 HELPER = "example/aur-helper@sha256:" + "a" * 64
-AUR = f'\nmaintainer = "Maintainer <maintainer@example.com>"\n\n[aur]\nsrcinfo_helper_image = "{HELPER}"\n'
+AUR = f'\nmaintainer = "Maintainer <maintainer@example.com>"\n\n[helper_images]\naur = "{HELPER}"\n\n[aur]\n'
 REQUIRED = {"provides": ["example=1.2.3"], "conflicts": ["example"]}
 
 
@@ -45,17 +45,17 @@ def rendered(project, kind):
 
 class AurRelationshipTests(unittest.TestCase):
     def test_alternatives_provide_and_conflict_with_the_canonical_package(self):
-        aur = Aur(HELPER, None, "example", ())
+        aur = Aur(None, "example", ())
         self.assertEqual(aur.relationships("1.2.3", package("example-bin")), REQUIRED)
         self.assertEqual(aur.relationships("1.2.3", package("example-git")), REQUIRED)
         self.assertEqual(aur.relationships("1.2.3", package("example")), {"provides": [], "conflicts": []})
         self.assertEqual(
-            Aur(HELPER, None, "other", ()).relationships("1.2.3", package("example-bin")),
+            Aur(None, "other", ()).relationships("1.2.3", package("example-bin")),
             {"provides": ["other=1.2.3"], "conflicts": ["other"]},
         )
 
     def test_overrides_replace_defaults_for_that_package_only(self):
-        aur = Aur(HELPER, None, "example", ())
+        aur = Aur(None, "example", ())
         custom = package("example-bin", ("custom={version}", "interface"), ("custom<2.0",))
         self.assertEqual(
             aur.relationships("1.2.3", custom),
@@ -76,9 +76,8 @@ class AurRecipeTests(unittest.TestCase):
         config = Project(
             self,
             AUR
-            + '\n[aur.bin]\n\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n'
-            + '\n[direct]\nartifacts = ["tar.amd64", "tar.arm64"]\n\n[downloads]\nfrom = "direct"\n'
-            + '\n[hosting]\npublic_base_url = "https://packages.example.com"\n',
+            + '\n[aur.bin]\nfrom = "bucket"\n\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[archive]\n'
+            + '\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n',
             files={"dist/example_1.2.3_linux_amd64.tar.gz": "amd64", "dist/example_1.2.3_linux_arm64.tar.gz": "arm64"},
         ).config()
 
@@ -147,7 +146,8 @@ class AurRecipeTests(unittest.TestCase):
         self.assertEqual(
             caught.exception.problems,
             [
-                "hosting.aur: removed: move maintainer to [aur]; host and ssh_user are fixed",
+                "hosting: replaced by [bucket] url, origin, label, prefix and [deb.repository], [rpm.repository], "
+                "[apk.repository]",
                 "aur.source_pkgbuild: moved to [aur.source] recipe",
             ],
         )
@@ -252,8 +252,8 @@ class SrcinfoHelperTests(unittest.TestCase):
 
     def test_helper_image_must_be_digest_pinned(self):
         with self.assertRaises(ConfigError) as caught:
-            Project(self, '\n[aur]\nsrcinfo_helper_image = "archlinux:latest"\n\n[aur.git]\nrecipe = "VERSION"\n').config()
-        self.assertEqual(caught.exception.problems, ["aur.srcinfo_helper_image: must be pinned by sha256 digest"])
+            Project(self, '\n[helper_images]\naur = "archlinux:latest"\n\n[aur.git]\nrecipe = "VERSION"\n').config()
+        self.assertEqual(caught.exception.problems, ["helper_images.aur: must be pinned by sha256 digest"])
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from yesb import apk, install, package
-from yesb.config.model import DEB_RELATIONS, apk_version, package_version
+from yesb.config.model import DEB_RELATIONS, INSTALL_SCRIPT, apk_version, package_version
 from yesb.helpers.container import build_package, sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
 from yesb.progress import size
@@ -200,7 +200,7 @@ def flatten_output(output_dir):
 
 
 def copy_declared_artifacts(config, output_dir):
-    """Copy [artifacts.<id>] files that have a source into the build output."""
+    """Copy [artifacts.<name>] files that have a source into the build output."""
     for artifact in config.artifacts.values():
         if artifact.source is None:
             continue
@@ -310,7 +310,7 @@ def run_packager(config, staging):
         spec = package_spec(config, set().union(*(installed_paths(path) for path in tree.values())))
         spec_path = workdir / "spec.json"
         spec_path.write_text(json.dumps(spec, indent=2))
-        images = {"deb": config.deb and config.deb.helper_image, "rpm": config.rpm and config.rpm.helper_image}
+        images = {"deb": config.helper_images.apt, "rpm": config.helper_images.rpm}
         apk_tree = tree
         if config.apk and config.apk.stage:
             apk_tree = export_trees(config, workdir / "apk-trees", target=config.apk.stage)
@@ -334,7 +334,7 @@ def export_trees(config, trees, target=None):
 
 
 def apk_signer(config):
-    signer = apk.signer_from_env(config.hosting.origin)
+    signer = apk.signer_from_env(config.origin)
     if signer is None:
         print(f"warning: {apk.KEY_ENV} is unset: apks are unsigned", file=sys.stderr)
     return signer
@@ -364,7 +364,7 @@ def sign_built_rpms(config, staging):
     if signer is None:
         print("warning: GPG_KEY_ID is unset: RPMs are unsigned", file=sys.stderr)
         return
-    sign_rpms(config.rpm.helper_image, rpms, signer)
+    sign_rpms(config.helper_images.rpm, rpms, signer)
 
 
 def build(config):
@@ -372,8 +372,9 @@ def build(config):
     built = config.built()
     files = [artifact.file for artifact in built]
     files += [artifact.file for artifact in config.artifacts.values() if artifact.source is not None]
-    if not files:
-        raise RuntimeError("nothing to build: add [deb], [rpm], [apk], or artifacts that a destination uses")
+    script = config.artifacts.get(INSTALL_SCRIPT)
+    if not files and not script:
+        raise RuntimeError("nothing to build: add [deb], [rpm], [apk], [archive], [appimage], or [artifacts.<name>]")
 
     output_dir = config.build.output_dir
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +384,10 @@ def build(config):
             run_packager(config, staging)
             sign_built_rpms(config, staging)
         copy_declared_artifacts(config, staging)
+        if script:
+            (staging / script.file).write_text(install.script(config))
+            (staging / script.file).chmod(0o755)
+            files.append(script.file)
         missing = [name for name in files if not (staging / name).is_file()]
         if missing:
             raise RuntimeError(f"build did not produce: {', '.join(missing)}")
@@ -390,9 +395,6 @@ def build(config):
         if git:
             shutil.copy2(git.recipe, staging / git.recipe.name)
         write_checksums(staging, files)
-        if config.install:
-            (staging / "install").write_text(install.script(config))
-            (staging / "install").chmod(0o755)
         replace_output(staging, output_dir)
     finally:
         if staging.exists():

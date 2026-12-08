@@ -38,7 +38,7 @@ package() {{
 def generate_srcinfo(repo, helper_image=None):
     """Generate AUR metadata in its pinned Arch helper."""
     if helper_image is None:
-        raise RuntimeError("aur.srcinfo_helper_image: required")
+        raise RuntimeError("helper_images.aur: required")
     result = run_isolated(
         helper_image,
         ["sh", "-c", "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo"],
@@ -85,7 +85,7 @@ def release_archives(config):
     """Return {CARCH: (url, sha256)} for both architectures the recipe declares."""
     paths = config.output_paths(AUR_ARCHIVES)
     return {
-        arch.rpm: (config.downloads.url(config.artifacts[artifact_id]), compute_hashes(path)[2])
+        arch.rpm: (config.download_url(config.aur.package("bin").download_from, config.artifacts[artifact_id]), compute_hashes(path)[2])
         for arch, artifact_id, path in zip(Arch, AUR_ARCHIVES, paths, strict=True)
     }
 
@@ -143,7 +143,7 @@ def package_update(context, package, pkgbuild):
     staged.mkdir()
     pkgbuild = pkgbuild.rstrip("\n") + "\n"
     (staged / "PKGBUILD").write_text(pkgbuild)
-    srcinfo = generate_srcinfo(staged, aur.srcinfo_helper_image)
+    srcinfo = generate_srcinfo(staged, config.helper_images.aur)
     validate_relationships(srcinfo, package_name, aur.relationships(version, package))
 
     files = {"PKGBUILD": pkgbuild, ".SRCINFO": srcinfo}

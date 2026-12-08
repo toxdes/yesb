@@ -25,11 +25,12 @@ homepage = "https://example.com"
 [apk]
 depends = ["so:libc.musl-x86_64.so.1"]
 
-[hosting]
-public_base_url = "https://packages.example.com"
+[bucket]
+url = "https://packages.example.com"
 origin = "repo_origin"
 
-[hosting.apk]
+[apk.repository]
+from = "bucket"
 """
 
 
@@ -63,7 +64,7 @@ class ApkTests(unittest.TestCase):
         spec = package_spec(config, {Path("/usr/bin/example")})
         output = project.root / "dist"
         output.mkdir(exist_ok=True)
-        signer = apk.signer_from_env(config.hosting.origin)
+        signer = apk.signer_from_env(config.origin)
         for entry in spec["archs"].values():
             with tempfile.TemporaryDirectory() as workdir:
                 apk.build(spec, entry, tree, Path(workdir), output, signer)
@@ -126,7 +127,7 @@ class ApkTests(unittest.TestCase):
         plan = publisher.plan(Context(config, self.tmp, bucket=bucket))
 
         self.assertEqual(len(plan.blockers), 2)
-        self.assertIn("this repository's [hosting] origin is 'other_origin', not 'repo_origin'", plan.blockers[0])
+        self.assertIn("this repository's [bucket] origin is 'other_origin', not 'repo_origin'", plan.blockers[0])
         self.assertIn("not signed by APK_PRIVATE_KEY_FILE", plan.blockers[1])
 
     def test_glibc_binaries_are_found(self):
@@ -140,15 +141,15 @@ class ApkTests(unittest.TestCase):
     def test_config_rejects_versions_and_history_apk_cannot_use(self):
         cases = [
             (APK_PROJECT, "1.2.3-dev1", "apk: version '1.2.3-dev1' is '1.2.3_dev1-r0' on Alpine, which apk rejects"),
-            (APK_PROJECT.replace("[apk]\n", "[apkx]\n"), "1.2.3", "hosting.apk: requires [apk]"),
-            (APK_PROJECT + 'history = "github"\n', "1.2.3", "hosting.apk.history: must be direct"),
+            (APK_PROJECT.replace('from = "bucket"', 'from = "github"'), "1.2.3", "apk.repository.from: must be bucket"),
+            (APK_PROJECT + 'history = "github"\n', "1.2.3", "apk.repository.history: must be bucket; github is supported for apt and rpm only"),
         ]
         for toml, version, message in cases:
             with self.subTest(message), self.assertRaisesRegex(ConfigError, message.replace("[", r"\[")):
                 Project(self, toml, version=version).config()
 
     def test_install_script_adds_the_repository_and_its_key(self):
-        config = Project(self, APK_PROJECT + "\n[install]\n").config()
+        config = Project(self, APK_PROJECT + "\n[install_script]\n").config()
         text = install.script(config)
         self.assertEqual(install.methods(config), ["apk"])
         self.assertIn("APK_URL=https://packages.example.com/alpine\n", text)

@@ -299,13 +299,7 @@ main "$@"
 
 def methods(config):
     """Install methods this release supports, in the order the script tries them."""
-    found = []
-    if config.hosting.apt:
-        found.append("apt")
-    if config.hosting.rpm:
-        found.append("rpm")
-    if config.hosting.apk:
-        found.append("apk")
+    found = [name for name, _, _ in config.repositories()]
     if tar_archs(config):
         found.append("tar")
     return found
@@ -317,20 +311,24 @@ def version_variable(config):
 
 
 def tar_archs(config):
-    """Architectures whose tar.<arch> [downloads].from publishes."""
-    if config.downloads is None:
+    """Architectures whose archive [install_script] from publishes."""
+    source = config.install_script and config.install_script.download_from
+    if source is None:
         return []
-    return [arch.deb for arch in config.build.archs if f"tar.{arch.deb}" in config.downloads.published]
+    published = config.store(source).artifacts
+    return [arch.deb for arch in config.build.archs if f"archive.{arch.deb}" in published]
 
 
 def script(config):
     """The installer text."""
-    base = (config.hosting.public_base_url or "").rstrip("/")
-    apt, rpm, apk, downloads = config.hosting.apt, config.hosting.rpm, config.hosting.apk, config.downloads
+    base = config.bucket.url.rstrip("/") if config.bucket else ""
+    apt = config.deb and config.deb.repository
+    rpm = config.rpm and config.rpm.repository
+    apk = config.apk and config.apk.repository
     values = {
         "ID": config.project.id,
-        "ORIGIN": config.hosting.origin,
-        "LABEL": config.hosting.label,
+        "ORIGIN": config.origin,
+        "LABEL": config.bucket.label if config.bucket else config.project.name,
         "VERSION_VAR": version_variable(config),
         "YESB": __version__,
         "METHODS": "|".join(methods(config)),
@@ -343,7 +341,7 @@ def script(config):
         "APK_URL": f"{base}/{apk.prefix}" if apk else "",
         "APK_PACKAGE": config.apk.package_name if apk else "",
         "APK_RELEASE": config.apk.release if apk else "",
-        "APK_KEY": key_name(config.hosting.origin) if apk else "",
+        "APK_KEY": key_name(config.origin) if apk else "",
         "PACKAGE_ARCHS": " ".join(arch.deb for arch in config.build.archs),
         "TAR_ARCHS": " ".join(tar_archs(config)),
         "TAR_RELEASES": "",
@@ -352,8 +350,8 @@ def script(config):
         "TAG_SUFFIX": "",
         "BREW": f"{config.homebrew.tap}/{config.homebrew.formula}" if config.homebrew else "",
     }
-    if tar_archs(config) and downloads.host == "direct":
-        values["TAR_RELEASES"] = f"{base}/{config.hosting.release_prefix}"
+    if tar_archs(config) and config.install_script.download_from == "bucket":
+        values["TAR_RELEASES"] = f"{base}/{config.bucket.prefix}"
     elif tar_archs(config):
         github = config.github
         prefix, _, suffix = github.tag_template.partition("{version}")

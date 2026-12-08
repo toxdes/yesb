@@ -1,6 +1,6 @@
 ---
 name: yesb
-description: Add releases to a project and cut new versions with yesb. Use when the user wants to publish an app to apt, rpm, apk, AUR, Homebrew, GitHub releases, direct downloads, or Docker, or wants to make a release or bump a version in a project that has release.toml.
+description: Add releases to a project and cut new versions with yesb. Use when the user wants to publish an app to apt, rpm, apk, AUR, Homebrew, GitHub releases, a download bucket, or Docker, or wants to make a release or bump a version in a project that has release.toml.
 ---
 
 # yesb releases
@@ -39,12 +39,12 @@ Pick the task:
    | apt, Debian, Ubuntu | `apt` | bucket, its public `https://` URL |
    | rpm, Fedora, RHEL | `rpm` | same bucket and URL |
    | Alpine | `apk` | same bucket and URL; static or musl binaries |
-   | AUR | `aur` plus `github` or `direct` | AUR account with an SSH key |
-   | Homebrew | `homebrew` plus `github` or `direct` | tap `<owner>/tap`; a macOS build for macOS users |
+   | AUR | `aur` plus `github` or `bucket` | AUR account with an SSH key |
+   | Homebrew | `homebrew` plus `github` or `bucket` | tap `<owner>/tap`; a macOS build for macOS users |
    | GitHub releases | `github` | none; the remote names the repository |
-   | direct downloads | `direct` | bucket and URL |
+   | downloads from a bucket | `bucket` | bucket and URL |
    | Docker | `docker` | image name, `Dockerfile.runtime` |
-   | `curl \| sh` installer | `install` | none |
+   | `curl \| sh` installer | `install_script` | none |
 
    AUR `-bin` needs both `amd64` and `arm64`. apt, rpm, and apk repositories
    can share one bucket.
@@ -149,12 +149,12 @@ without their approval.
 - Derive dependencies from the built binary. Never invent them.
 - Never pass `--allow-unsigned` unless the user asks.
 - Keep secrets out of `release.toml`, build arguments, output, and commits.
-- Leave `helper_image` unset. A custom image is pinned by digest, built from
-  the same yesb version, and pushed only with the user's permission.
+- Leave `[helper_images]` unset. A custom image is pinned by digest, built
+  from the same yesb version, and pushed only with the user's permission.
 
 | Variable | Used by |
 |---|---|
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm`, `apk` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `bucket`, `apt`, `rpm`, `apk` |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (signs RPMs), `apt`, `rpm` |
 | `APK_PRIVATE_KEY_FILE` | `build` (signs apks), `apk` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |

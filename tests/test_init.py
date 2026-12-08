@@ -54,8 +54,9 @@ class InitTests(unittest.TestCase):
         self.assertEqual((root / "VERSION").read_text(), "0.1.0\n")
         config = load_config(root / "release.toml")
         self.assertEqual(config.project.license, "MIT")
-        self.assertEqual(config.downloads.host, "direct")
-        self.assertTrue(config.aur.package("bin") and config.homebrew and config.docker and config.install)
+        self.assertEqual((config.aur.package("bin").download_from, config.homebrew.download_from), ("bucket", "bucket"))
+        self.assertEqual(config.bucket.artifacts, ("archive.amd64", "archive.arm64", "macos", "install_script"))
+        self.assertTrue(config.docker and config.install_script and config.deb.repository)
         self.assertIn("yesb init --yes --id tool", output)
 
     def test_the_printed_command_gives_the_same_files(self):
@@ -73,7 +74,7 @@ class InitTests(unittest.TestCase):
         self.assertTrue((first / "Dockerfile").read_text().endswith("FROM scratch\nCOPY --from=build /app/tool /usr/bin/tool\n"))
 
     def test_an_existing_release_toml_needs_force_and_gives_the_defaults(self):
-        old = '[project]\nid = "tool"\ndescription = "Old"\nversion_file = "VERSION"\n\n[hosting.apt]\norigin = "x"\n'
+        old = '[project]\nid = "tool"\ndescription = "Old"\nversion_file = "VERSION"\n\n[deb.repository]\nfrom = "bucket"\n'
         root = self.project({"release.toml": old, "VERSION": "1.2.3\n"})
 
         with self.assertRaisesRegex(RuntimeError, "release.toml exists: pass --force"):
@@ -83,16 +84,16 @@ class InitTests(unittest.TestCase):
         prefilled = init.defaults(root)
         self.assertEqual((prefilled["description"], prefilled["targets"]), ("Old", ["apt"]))
         self.run_init(root, {**ANSWERS, "packages_url": "https://p.example.com"}, yes=True, force=True)
-        self.assertIn("[hosting.apt]\n", (root / "release.toml").read_text())
+        self.assertIn("[deb.repository]\n", (root / "release.toml").read_text())
         self.assertEqual((root / "VERSION").read_text(), "1.2.3\n")
 
     def test_invalid_answers_name_the_flag(self):
         root = self.project({"VERSION": "v1.2.3\n"})
         cases = [
-            ({"targets": ["aur"]}, "--targets: AUR and Homebrew download from GitHub releases or direct downloads"),
+            ({"targets": ["aur"]}, "--targets: AUR and Homebrew download from GitHub releases or the bucket"),
             ({"targets": ["aur", "github"], "platforms": ["amd64"]}, "--platforms: the AUR -bin package needs amd64 and arm64"),
             ({}, "--version-file: VERSION holds 'v1.2.3': remove the v"),
-            ({"targets": ["apt"]}, "--packages-url: apt, rpm, apk, and direct downloads are served from this URL"),
+            ({"targets": ["apt"]}, "--packages-url: apt, rpm, apk, and bucket downloads are served from this URL"),
         ]
         for extra, message in cases:
             given = {**ANSWERS, **extra}

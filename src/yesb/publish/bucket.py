@@ -1,6 +1,7 @@
-"""Upload declared release artifacts as direct downloads."""
+"""Upload [bucket] artifacts below its prefix as downloads."""
 
 from yesb.checksum import compute_hashes
+from yesb.config.model import INSTALL_SCRIPT
 from yesb.plan import Change, Plan, Upload
 from yesb.storage import IMMUTABLE
 
@@ -47,16 +48,28 @@ def latest_upload(context, prefix):
     return Upload(key, path, Change.CHANGE, LATEST_HEADERS, f"{old} -> {version}")
 
 
+def script_upload(context, prefix, path):
+    """Replace the install script, which serves every version, when it changed."""
+    key = f"{prefix}/{path.name}"
+    published = context.bucket.read_text_optional(key)
+    if published is None:
+        return Upload(key, path, Change.ADD, LATEST_HEADERS)
+    return Upload(key, path, Change.KEEP if published == path.read_text() else Change.CHANGE, LATEST_HEADERS)
+
+
 def lock_key(config):
-    return f"{config.hosting.release_prefix}/.direct.lock"
+    return f"{config.bucket.prefix}/.bucket.lock"
 
 
 def plan(context):
     config = context.config
-    if config.direct is None:
-        raise RuntimeError("direct: add a [direct] section")
-    result = Plan("direct")
-    prefix = config.hosting.release_prefix
-    artifact_uploads(context, result, prefix, config.output_paths(config.direct.artifacts))
+    if config.bucket is None or not config.bucket.artifacts:
+        raise RuntimeError("bucket: add artifacts = [...] to [bucket]")
+    result = Plan("bucket")
+    prefix = config.bucket.prefix
+    files = [artifact_id for artifact_id in config.bucket.artifacts if artifact_id != INSTALL_SCRIPT]
+    artifact_uploads(context, result, prefix, config.output_paths(files))
+    if INSTALL_SCRIPT in config.bucket.artifacts:
+        result.actions.append(script_upload(context, prefix, *config.output_paths([INSTALL_SCRIPT])))
     result.actions.append(latest_upload(context, prefix))
     return result

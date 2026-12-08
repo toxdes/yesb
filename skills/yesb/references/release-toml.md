@@ -6,9 +6,15 @@ The first line pins yesb. Any other version refuses to run.
 yesb = "0.1.0"
 ```
 
+A `release.toml` reads in three blocks: what yesb builds, where files are
+published, and where users install from.
+
 Rules:
 
 - Unknown sections and keys are errors.
+- Every name a value uses is a section in the same file, such as `"deb"` for
+  `[deb]` or `"bucket"` for `[bucket]`. An unknown name is an error that lists
+  the names the file defines.
 - Paths are relative to the directory of `release.toml` and stay inside it.
 - Package destinations are absolute paths without `..`.
 
@@ -50,7 +56,7 @@ Blank lines separate paragraphs."""
   have `%changelog`. Each changelog has one entry for the release.
 - Man and info pages are compressed with `gzip -9n`.
 
-Builds are reproducible. One commit builds identical debs, RPMs, and archives.
+Builds are reproducible. One commit builds identical debs, RPMs, apks, and archives.
 Every file has the release time: `SOURCE_DATE_EPOCH`, else the last commit
 time. Directories have mode `0755`.
 
@@ -69,99 +75,10 @@ EXAMPLE = "value"
 
 yesb passes `VERSION` and `GIT_SHA` unless `[build.args]` sets them.
 
-## Artifacts
-
-| ID | File | Built when |
-|---|---|---|
-| `deb.<arch>` | `<deb.package_name>_<version>_<arch>.deb` | `[deb]` exists |
-| `rpm.<arch>` | `<rpm.package_name>-<version>-<release>.<x86_64 or aarch64>.rpm` | `[rpm]` exists |
-| `apk.<arch>` | `<apk.package_name>-<apk pkgver>.<x86_64 or aarch64>.apk` | `[apk]` exists |
-| `tar.<arch>` | `<project.id>_<version>_linux_<arch>.tar.gz` | a destination or recipe uses it |
-| `appimage.<arch>` | `<project.id>-<version>-<x86_64 or aarch64>.AppImage` | a destination uses it |
-
-`<arch>` is `amd64` or `arm64`, one per `[build].platforms` entry.
-
-```toml
-[artifacts.windows]
-file = "<app_name>-{version}-windows.zip"  # required; may contain {version}
-source = "artifacts/<app_name>-windows.zip" # optional; yesb build copies it to dist/
-```
-
-- IDs use lowercase letters, digits, `.`, `_`, and `-`.
-- IDs that start with `deb`, `rpm`, `apk`, `tar`, or `appimage` are reserved.
-- Without `source`, put `file` in the output directory after `yesb build`,
-  which replaces that directory. A CI job can download it there before
-  `yesb publish`.
-
-## Direct and GitHub
-
-```toml
-[direct]
-artifacts = ["tar.amd64", "tar.arm64", "windows"]
-
-[github]
-repository = "<owner>/<repo>"   # default: [project].repository on github.com
-tag = "v{version}"              # default; {version} is the only placeholder
-artifacts = ["deb.amd64", "tar.amd64"]
-
-[downloads]
-from = "direct"                 # or "github"; needed only when both exist
-```
-
-- `direct` uploads each ID and a `.sha256` file under `[hosting].release_prefix`,
-  then sets `<release_prefix>/<project.id>.latest` to the version.
-- `github` creates the release with GitHub-generated notes and uploads each ID
-  and `SHA256SUMS`. A missing tag is created at the local `HEAD`, which must be
-  pushed.
-- `[downloads].from` is where AUR and Homebrew recipes and the install script
-  download from. It must publish every ID they use. `direct` needs
-  `[hosting].public_base_url`. Without `[downloads]`, it is the only one of
-  `[direct]` and `[github]` that exists.
-
-## Install script
-
-```toml
-[install]
-```
-
-`yesb build` writes `dist/install`, a POSIX `sh` installer. It tries, in order:
-
-| Method | Needs | Installs |
-|---|---|---|
-| `apt` | `[hosting.apt]`, `apt-get`, root, `sudo`, or `doas` | from the APT repo |
-| `rpm` | `[hosting.rpm]`, `dnf`, `yum`, or `zypper`, root, `sudo`, or `doas` | from the RPM repo |
-| `apk` | `[hosting.apk]`, `apk`, root, `sudo`, or `doas` | from the Alpine repo |
-| `tar` | `tar.<arch>` in `[downloads].from` | `usr/` from the tarball to `/usr/local`, or `~/.local` |
-
-```sh
-install --version 1.2.3 --method tar --prefix ~/apps
-MYAPP_VERSION=1.2.3 install            # project.id in uppercase, then _VERSION; --version wins
-```
-
-The script prints each command it runs as root. On openSUSE, `[rpm].requires`
-must use names openSUSE also has.
-
-The apt, rpm, and apk methods add the repository once, named after
-`[hosting] origin`. Projects sharing a repository share these files:
-
-```text
-/etc/apt/keyrings/<origin>-archive-keyring.asc
-/etc/apt/sources.list.d/<origin>.sources
-/etc/yum.repos.d/<origin>.repo          # /etc/zypp/repos.d/ on openSUSE
-/etc/apk/keys/<origin>.rsa.pub          # plus a line in /etc/apk/repositories
-```
-
-When a source already points at the repository URL, under any name, the
-script installs from it and adds nothing.
-
-The tarball method reads the latest version from `<project.id>.latest`, or
-from GitHub's latest release, and checks the SHA-256. On macOS the script
-prints `brew install` when `[homebrew]` is set.
-
 ## Package contents
 
 The Dockerfile's last stage holds the files to install, at their installed
-paths. yesb packages it as the deb, RPM, and tar of each platform.
+paths. yesb packages it as the deb, RPM, apk, and archive of each platform.
 
 ```dockerfile
 FROM scratch
@@ -189,8 +106,7 @@ on those tools.
 ### AppImage
 
 An AppImage bundles the libraries its binary links, so it builds in your build
-environment. yesb builds the stage named `appimage` when a destination uses an
-`appimage.*` ID:
+environment. With `[appimage]`, yesb builds the stage named `appimage`:
 
 ```dockerfile
 FROM scratch AS files
@@ -212,29 +128,16 @@ FROM files
 ```
 
 ```toml
-[appimage]
+[appimage]                      # builds appimage.<arch>
 binary = "/usr/bin/<app_name>"  # default: /usr/bin/<project.id>
 icon = "/usr/share/icons/hicolor/256x256/apps/<app_name>.png"
 desktop = "/usr/share/applications/<app_name>.desktop"
 ```
 
-## Lint
-
-```toml
-[[lint.overrides]]
-tool = "rpmlint"                # lintian, rpmlint, or namcap
-tag = "statically-linked-binary"
-reason = "linked statically so one binary runs on every distribution"
-```
-
-`yesb lint` fails on any error or warning without an override. An override
-that matches nothing also fails.
-
 ## Debian and RPM
 
 ```toml
 [deb]
-helper_image = "docker.io/<owner>/yesb-apt-helper@sha256:<digest>"  # default: yesb's image
 package_name = "<app_name>"     # default: project.id
 section = "utils"               # default
 priority = "optional"           # default
@@ -245,7 +148,6 @@ recommends = ["less"]           # also suggests, conflicts, breaks, provides, re
 postinst = "packaging/postinst"
 
 [rpm]
-helper_image = "docker.io/<owner>/yesb-rpm-helper@sha256:<digest>"  # default: yesb's image
 package_name = "<app_name>"     # default: project.id
 release = "1"                   # default
 requires = ["example-libs >= 1.2"]
@@ -263,9 +165,6 @@ post = "packaging/post"
   `#!/bin/sh`.
 - An RPM script runs with its shebang interpreter, which takes no arguments.
   Without a shebang, it runs with `/bin/sh`.
-
-Each yesb version names its own helper images. Set `helper_image` only to
-use your own build, pinned by digest. See the README.
 
 ## Alpine
 
@@ -299,32 +198,89 @@ openssl genrsa -out apk.rsa 4096
 Pre-release suffixes must be `-alpha`, `-beta`, `-pre`, or `-rc`, optionally
 followed by digits. apk rejects others.
 
-## Hosting
+## Archive and other files
 
 ```toml
-[hosting]
-public_base_url = "https://packages.example.com"
-release_prefix = "releases"     # default
+[archive]                       # builds archive.<arch>; usually empty
+
+[artifacts.windows]
+file = "<app_name>-{version}-windows.zip"  # required; may contain {version}
+source = "artifacts/<app_name>-windows.zip" # optional; yesb build copies it to dist/
+```
+
+Each section builds files, and its name is how other sections refer to them:
+
+| Name | File | Built by |
+|---|---|---|
+| `deb` | `<deb.package_name>_<version>_<arch>.deb` | `[deb]` |
+| `rpm` | `<rpm.package_name>-<version>-<release>.<x86_64 or aarch64>.rpm` | `[rpm]` |
+| `apk` | `<apk.package_name>-<apk pkgver>.<x86_64 or aarch64>.apk` | `[apk]` |
+| `archive` | `<project.id>_<version>_linux_<arch>.tar.gz` | `[archive]` |
+| `appimage` | `<project.id>-<version>-<x86_64 or aarch64>.AppImage` | `[appimage]` |
+| `install_script` | `<project.id>-install.sh` | `[install_script]` |
+| `<name>` | `file` | `[artifacts.<name>]` |
+
+- A format name means one file per `[build].platforms` entry. `deb.amd64`
+  names one of them.
+- `<arch>` is `amd64` or `arm64`.
+- Names use lowercase letters, digits, `.`, `_`, and `-`. Names that start
+  with a format name, `install_script`, or `tar` are reserved.
+- Without `source`, put `file` in the output directory after `yesb build`,
+  which replaces that directory. A CI job can download it there before
+  `yesb publish`.
+
+`yesb build` builds every declared format. `yesb build` fails with nothing to
+build.
+
+## Bucket and GitHub
+
+```toml
+[bucket]
+url = "https://packages.example.com"
 origin = "<origin>"             # repository name; default: project.id
 label = "<display_name>"        # default: project.name, else project.id
+prefix = "releases"             # default
+artifacts = ["archive", "install_script", "windows"]
 
-[hosting.apt]                   # turns on the apt target; requires [deb]
+[github]
+repository = "<owner>/<repo>"   # default: [project].repository on github.com
+tag = "v{version}"              # default; {version} is the only placeholder
+artifacts = ["deb", "rpm", "archive", "install_script", "windows"]
+```
+
+- `[bucket]` is S3-compatible storage served at `url`. With `artifacts`, the
+  `bucket` target uploads each file and a `.sha256` below `prefix`, then sets
+  `<prefix>/<project.id>.latest` to the version. Published files never
+  change, except the install script, which serves every version.
+- Repositories live in the bucket too, so they need `[bucket]` even without
+  `artifacts`.
+- `github` creates the release with GitHub-generated notes and uploads each
+  file and `SHA256SUMS`. A missing tag is created at the local `HEAD`, which
+  must be pushed.
+
+## Repositories
+
+```toml
+[deb.repository]                # the apt target
+from = "bucket"                 # required; the only option
 prefix = "apt"                  # default
 suite = "stable"                # default
 component = "main"              # default
-history = "direct"              # optional: "direct" or "github"
+history = "github"              # optional: "bucket" or "github"
 
-[hosting.rpm]                   # turns on the rpm target; requires [rpm]
+[rpm.repository]                # the rpm target
+from = "bucket"
 prefix = "rpm"                  # default
 history = "github"              # optional
 
-[hosting.apk]                   # turns on the apk target; requires [apk]
+[apk.repository]                # the apk target
+from = "bucket"
 prefix = "alpine"               # default
-history = "direct"              # optional; "github" is not supported
+history = "bucket"              # optional; "github" is not supported
 ```
 
 Several projects can publish into one repository. They must set the same
-`origin` and `label`, or `yesb plan` blocks.
+`[bucket]` `origin` and `label`, or `yesb plan` blocks.
 
 Each repository holds the signing key as `pubkey.asc` and `pubkey.gpg`, with
 the same armored contents. The RPM repository also holds `<origin>.repo`:
@@ -343,14 +299,13 @@ apk add <app_name>               # or <app_name>=1.2.3-r0
 
 | `history` | Lists | Old packages come from |
 |---|---|---|
-| unset | current version | nowhere |
-| `"direct"` | every version since `history` was set | storage |
+| unset | latest version | nowhere |
+| `"bucket"` | every version since `history` was set | the bucket |
 | `"github"` | every version since `history` was set | GitHub releases |
 
 `"github"` needs:
 
-- `[github].artifacts` with every `deb.<arch>` or `rpm.<arch>`
-- `[hosting].public_base_url`
+- `deb` or `rpm` in `[github] artifacts`
 - a redirect from `<apt prefix>/pool/gh/` or `<rpm prefix>/gh/` to
   `https://github.com/<repository>/releases/download/`
 
@@ -362,29 +317,56 @@ location /apt/pool/gh/ {
 
 `yesb plan` blocks until the redirect works.
 
-## Docker
+## Install script
 
 ```toml
-[docker]
-image = "docker.io/<owner>/<app_name>"  # no tag or digest
-dockerfile = "Dockerfile.runtime"       # default
-context = "."                           # default
-platforms = ["linux/amd64", "linux/arm64"]  # default: [build].platforms
-target = "runtime"                      # optional stage name
-publish_latest = false                  # default; true also pushes :latest
-
-[docker.args]
-EXAMPLE = "value"
+[install_script]
+from = "bucket"                 # optional: where the archive fallback downloads
 ```
 
-`yesb publish docker` pushes `<image>:<version>`. Log in with `docker login`
-first.
+`yesb build` writes `dist/<project.id>-install.sh`, a POSIX `sh` installer.
+List `install_script` in `[bucket]` or `[github]` `artifacts` to publish it.
+In the bucket it stays at `<prefix>/<project.id>-install.sh`. On GitHub,
+`releases/latest/download/<project.id>-install.sh` serves the newest.
+
+It tries, in order:
+
+| Method | Needs | Installs |
+|---|---|---|
+| `apt` | `[deb.repository]`, `apt-get`, root, `sudo`, or `doas` | from the APT repo |
+| `rpm` | `[rpm.repository]`, `dnf`, `yum`, or `zypper`, root, `sudo`, or `doas` | from the RPM repo |
+| `apk` | `[apk.repository]`, `apk`, root, `sudo`, or `doas` | from the Alpine repo |
+| `tar` | `from`, which publishes `archive` | `usr/` from the archive to `/usr/local`, or `~/.local` |
+
+```sh
+install --version 1.2.3 --method tar --prefix ~/apps
+MYAPP_VERSION=1.2.3 install            # project.id in uppercase, then _VERSION; --version wins
+```
+
+The script prints each command it runs as root. On openSUSE, `[rpm].requires`
+must use names openSUSE also has.
+
+The apt, rpm, and apk methods add the repository once, named after
+`[bucket] origin`. Projects sharing a repository share these files:
+
+```text
+/etc/apt/keyrings/<origin>-archive-keyring.asc
+/etc/apt/sources.list.d/<origin>.sources
+/etc/yum.repos.d/<origin>.repo          # /etc/zypp/repos.d/ on openSUSE
+/etc/apk/keys/<origin>.rsa.pub          # plus a line in /etc/apk/repositories
+```
+
+When a source already points at the repository URL, under any name, the
+script installs from it and adds nothing.
+
+The tar method reads the latest version from `<project.id>.latest`, or from
+GitHub's latest release, and checks the SHA-256. On macOS the script prints
+`brew install` when `[homebrew]` is set.
 
 ## AUR
 
 ```toml
 [aur]
-srcinfo_helper_image = "docker.io/<owner>/yesb-aur-helper@sha256:<digest>"  # default: yesb's image
 maintainer = "Your Name <you@example.com>"  # default: project.maintainer
 
 [aur.source]                    # package <app_name>, built from the release tag
@@ -395,7 +377,8 @@ name = "<app_name>"             # default: project.id
 recipe = "packaging/PKGBUILD.git"
 name = "<app_name>-git"         # default: <source name>-git
 
-[aur.bin]                       # package <app_name>-bin, generated from tar.amd64 and tar.arm64
+[aur.bin]                       # package <app_name>-bin, generated from archive
+from = "bucket"                 # required: "bucket" or "github", which publishes archive
 name = "<app_name>-bin"         # default: <source name>-bin
 depends = ["example-lib"]
 provides = ["<app_name>={version}"]  # replaces the default
@@ -434,6 +417,7 @@ check off.
 ```toml
 [homebrew]
 tap = "<owner>/tap"
+from = "bucket"                 # required: "bucket" or "github", which publishes the archives
 remote = "git@github.com:<owner>/homebrew-tap.git"  # default for a GitHub tap
 branch = "main"                 # default
 formula = "<app_name>"
@@ -443,20 +427,61 @@ binary = "<app_name>"           # default: project.id; installed into bin
 source = "share/man/man1/<app_name>.1"  # path in the archive
 destination = "man1"                # Homebrew install method, such as man1, share, include
 
-[homebrew.archives]             # artifact IDs; list macOS, Linux, or both
-macos_amd64 = "macos.amd64"
-macos_arm64 = "macos.arm64"     # or: macos = "macos", one universal archive
-linux_amd64 = "tar.amd64"
-linux_arm64 = "tar.arm64"
+[homebrew.archives]             # list macOS, Linux, or both
+macos_amd64 = "macos_amd64"     # [artifacts.macos_amd64]
+macos_arm64 = "macos_arm64"     # or: macos = "macos", one universal archive
+linux = "archive"               # one archive per platform; needs amd64 and arm64
 ```
 
 Homebrew runs on macOS and Linux. The formula gives each OS its own
 archives. With one OS listed, it also has `depends_on :macos` or
 `depends_on :linux`.
 
-On Linux, Homebrew installs the whole `tar.<arch>` tree into its prefix, so
+On Linux, Homebrew installs the whole archive tree into its prefix, so
 man pages and completions need no `assets`. On macOS, it installs `binary`
 and each asset.
 
 `yesb publish homebrew` computes checksums locally, writes
 `Formula/<app_name>.rb`, and pushes the tap. It uploads nothing.
+
+## Docker
+
+```toml
+[docker]
+image = "docker.io/<owner>/<app_name>"  # no tag or digest
+dockerfile = "Dockerfile.runtime"       # default
+context = "."                           # default
+platforms = ["linux/amd64", "linux/arm64"]  # default: [build].platforms
+target = "runtime"                      # optional stage name
+publish_latest = false                  # default; true also pushes :latest
+
+[docker.args]
+EXAMPLE = "value"
+```
+
+`yesb publish docker` pushes `<image>:<version>`. Log in with `docker login`
+first.
+
+## Lint
+
+```toml
+[[lint.overrides]]
+tool = "rpmlint"                # lintian, rpmlint, or namcap
+tag = "statically-linked-binary"
+reason = "linked statically so one binary runs on every distribution"
+```
+
+`yesb lint` fails on any error or warning without an override. An override
+that matches nothing also fails.
+
+## Helper images
+
+```toml
+[helper_images]
+apt = "docker.io/<owner>/yesb-apt-helper@sha256:<digest>"  # default: yesb's image
+rpm = "docker.io/<owner>/yesb-rpm-helper@sha256:<digest>"
+aur = "docker.io/<owner>/yesb-aur-helper@sha256:<digest>"
+```
+
+Each yesb version names its own helper images. Set them only to use your own
+build, pinned by digest. See the README.

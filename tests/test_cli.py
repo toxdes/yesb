@@ -20,7 +20,7 @@ class PlanAndPublishCommandTests(unittest.TestCase):
         self.planned = []
         self.locked = []
         self.project = Project(self, "")
-        self.changes = {"direct": Change.KEEP, "apt": Change.KEEP, "docker": Change.KEEP}
+        self.changes = {"bucket": Change.KEEP, "apt": Change.KEEP, "docker": Change.KEEP}
         self.blockers = {}
 
         def target(name, configured):
@@ -33,7 +33,7 @@ class PlanAndPublishCommandTests(unittest.TestCase):
 
             return Target(name, lambda _: configured, SimpleNamespace(plan=plan, lock_key=lock_key))
 
-        self.targets = (target("direct", True), target("apt", False), target("docker", True))
+        self.targets = (target("bucket", True), target("apt", False), target("docker", True))
 
     def run_cli(self, *argv):
         stderr, stdout = io.StringIO(), io.StringIO()
@@ -57,12 +57,12 @@ class PlanAndPublishCommandTests(unittest.TestCase):
 
     def test_all_selects_configured_targets_in_order(self):
         self.assertEqual(self.run_cli("publish", "--all")[0], 0)
-        self.assertEqual(self.planned, ["direct", "docker"])
-        self.assertEqual(self.locked, ["direct", "docker"])
+        self.assertEqual(self.planned, ["bucket", "docker"])
+        self.assertEqual(self.locked, ["bucket", "docker"])
 
     def test_named_targets_run_in_dependency_order(self):
-        self.assertEqual(self.run_cli("publish", "docker", "direct")[0], 0)
-        self.assertEqual(self.planned, ["direct", "docker"])
+        self.assertEqual(self.run_cli("publish", "docker", "bucket")[0], 0)
+        self.assertEqual(self.planned, ["bucket", "docker"])
 
     def test_unconfigured_target_plans_nothing(self):
         code, stderr = self.run_cli("plan", "docker", "apt")
@@ -75,17 +75,17 @@ class PlanAndPublishCommandTests(unittest.TestCase):
         self.changes["docker"] = Change.ADD
         self.assertEqual(self.run_cli("plan", "--all")[0], 2)
         self.assertIn("docker\n  + docker", self.stdout)
-        self.blockers["direct"] = ["already published elsewhere"]
+        self.blockers["bucket"] = ["already published elsewhere"]
         self.assertEqual(self.run_cli("plan", "--all")[0], 1)
-        self.assertEqual(self.planned, ["direct", "docker"] * 3)
+        self.assertEqual(self.planned, ["bucket", "docker"] * 3)
         self.assertEqual(self.locked, [])
 
     def test_publish_stops_at_a_blocked_plan(self):
-        self.blockers["direct"] = ["partially published"]
+        self.blockers["bucket"] = ["partially published"]
         code, stderr = self.run_cli("publish", "--all")
         self.assertEqual(code, 1)
-        self.assertIn("direct: plan is blocked: partially published", stderr)
-        self.assertEqual(self.planned, ["direct"])
+        self.assertIn("bucket: plan is blocked: partially published", stderr)
+        self.assertEqual(self.planned, ["bucket"])
 
     def test_config_errors_exit_nonzero_with_each_problem(self):
         (self.project.root / "release.toml").write_text(
@@ -104,15 +104,17 @@ license = "MIT"
 platforms = ["linux/arm64", "linux/amd64"]
 
 [rpm]
-helper_image = "example/rpm-helper@sha256:{"a" * 64}"
 
 [apk]
 
-[hosting]
-public_base_url = "https://packages.example.com"
+[bucket]
+url = "https://packages.example.com"
 
-[hosting.rpm]
-[hosting.apk]
+[rpm.repository]
+from = "bucket"
+
+[apk.repository]
+from = "bucket"
 """
 
 

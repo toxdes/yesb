@@ -21,44 +21,44 @@ maintainer = "Ex Ample <ex@example.com>"
 license = "MIT"
 
 [deb]
-helper_image = "x/helper@sha256:{digest}"
 
 [rpm]
-helper_image = "x/helper@sha256:{digest}"
 
-[direct]
-artifacts = ["tar.amd64"]
+[archive]
 
-[downloads]
-from = "direct"
+[bucket]
+url = "https://packages.example.com/"
+artifacts = ["archive"]
 
-[hosting]
-public_base_url = "https://packages.example.com/"
+[deb.repository]
+from = "bucket"
 
-[hosting.apt]
-[hosting.rpm]
+[rpm.repository]
+from = "bucket"
 
 [homebrew]
 tap = "o/tap"
+from = "bucket"
 formula = "example"
 remote = "git@github.com:o/homebrew-tap.git"
 
 [homebrew.archives]
-macos = "tar.amd64"
+macos = "archive.amd64"
 
-[install]
-""".replace("{digest}", "a" * 64)
+[install_script]
+from = "bucket"
+"""
 
 GITHUB = """
+[archive]
+
 [github]
 repository = "o/example"
 tag = "release-{version}-final"
-artifacts = ["tar.amd64"]
+artifacts = ["archive"]
 
-[downloads]
+[install_script]
 from = "github"
-
-[install]
 """
 
 
@@ -104,8 +104,8 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(result.stdout, "", cut)
 
     def test_needs_a_method(self):
-        with self.assertRaisesRegex(ConfigError, r"install: needs \[hosting.apt\]"):
-            Project(self, "\n[install]\n").config()
+        with self.assertRaisesRegex(ConfigError, r"install_script: needs a \[<format>.repository\]"):
+            Project(self, "\n[install_script]\n").config()
 
 
 @unittest.skipUnless(shutil.which("curl"), "needs curl")
@@ -127,8 +127,8 @@ class TarballTests(unittest.TestCase):
 
     def run_script(self, files, *args, env=None):
         url = self.serve(files)
-        config = Project(self, '\n[direct]\nartifacts = ["tar.amd64"]\n\n[downloads]\nfrom = "direct"\n'
-                         '\n[hosting]\npublic_base_url = "https://packages.example.com"\n\n[install]\n').config()
+        config = Project(self, '\n[archive]\n\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n'
+                         '\n[install_script]\nfrom = "bucket"\n').config()
         script = install.script(config).replace("https://packages.example.com", url)
         prefix = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, prefix)

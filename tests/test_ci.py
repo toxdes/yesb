@@ -14,16 +14,20 @@ repository = "https://github.com/o/example"
 platforms = ["linux/amd64", "linux/arm64"]
 
 [rpm]
-helper_image = "{HELPER}"
 
 [github]
 tag = "release-{{version}}"
-artifacts = ["rpm.amd64", "rpm.arm64"]
+artifacts = ["rpm"]
 
-[hosting.rpm]
+[bucket]
+url = "https://packages.example.com"
 
-[aur]
-srcinfo_helper_image = "{HELPER}"
+[rpm.repository]
+from = "bucket"
+
+[helper_images]
+rpm = "{HELPER}"
+aur = "{HELPER}"
 
 [aur.git]
 recipe = "PKGBUILD.git"
@@ -57,8 +61,8 @@ class CiTests(unittest.TestCase):
         self.assertIn("GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}", build[: build.index("- run:")])
         self.assertIn("GH_TOKEN: ${{ github.token }}", text[text.index("publish --all") :])
 
-    def test_direct_downloads_need_only_storage(self):
-        toml = '\n[artifacts.zip]\nfile = "x.zip"\n\n[direct]\nartifacts = ["zip"]\n'
+    def test_bucket_downloads_need_only_storage(self):
+        toml = '\n[artifacts.zip]\nfile = "x.zip"\n\n[bucket]\nurl = "https://x.example.com"\nartifacts = ["zip"]\n'
 
         text = ci.workflow(Project(self, toml).config(), [])
 

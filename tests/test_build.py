@@ -23,9 +23,7 @@ platforms = ["linux/arm64"]
 
 [deb]
 [rpm]
-
-[direct]
-artifacts = ["tar.arm64"]
+[archive]
 """
 
 SYSTEMD_FILES = {PurePosixPath("/usr/lib/sysusers.d/example.conf"), PurePosixPath("/usr/lib/tmpfiles.d/example.conf")}

@@ -8,39 +8,40 @@ from pathlib import Path, PurePosixPath
 from yesb import __version__
 from yesb.config.model import (
     AUR_ARCHIVES,
-    BUILT_FORMATS,
+    AUR_KINDS,
     DEB_RELATIONS,
     DEB_SCRIPTS,
     HISTORY,
     HOMEBREW_ARCHIVES,
+    INSTALL_SCRIPT,
     LINT_TOOLS,
+    PLATFORM_SECTIONS,
     RPM_RELATIONS,
     RPM_SCRIPTS,
     Apk,
-    ApkHosting,
-    AptHosting,
+    ApkRepository,
+    AppImage,
+    AptRepository,
     Arch,
     Artifact,
-    AppImage,
-    AUR_KINDS,
     Aur,
     AurPackage,
+    Bucket,
     Build,
     Config,
     Deb,
-    Direct,
     Docker,
-    Downloads,
     GitHub,
+    HelperImages,
     Homebrew,
     HomebrewArchive,
     HomebrewAsset,
-    Hosting,
+    InstallScript,
     LintOverride,
     Package,
     Project,
     Rpm,
-    RpmHosting,
+    RpmRepository,
     apk_version,
 )
 from yesb.helpers.images import DEFAULT_IMAGES
@@ -171,6 +172,8 @@ class _Parser:
     def __init__(self, root, problems):
         self.root = root
         self.problems = problems
+        self.names = {}
+        self.uses = []
 
     def path(self, table, name, default, *, kind=None, allow_root=False):
         """Resolve a project-relative path that must stay inside the project."""
@@ -225,10 +228,52 @@ class _Parser:
             table.fail(name, "must not repeat a platform")
         return tuple(archs)
 
-    def helper_image(self, table, name, default=None):
-        value = table.str(name, default)
-        if isinstance(value, str) and not PINNED_IMAGE.fullmatch(value):
-            return table.fail(name, "must be pinned by sha256 digest")
+    def helper_images(self, table):
+        table = table or _Table({}, "helper_images", self.problems)
+        images = {}
+        for name, default in (("apt", "deb"), ("rpm", "rpm"), ("aur", "aur")):
+            value = table.str(name, DEFAULT_IMAGES[default])
+            if isinstance(value, str) and not PINNED_IMAGE.fullmatch(value):
+                value = table.fail(name, "must be pinned by sha256 digest")
+            images[name] = value
+        table.close()
+        return HelperImages(**images)
+
+    def moved_image(self, table, name, new):
+        if table.has(name):
+            table.read.add(name)
+            table.fail(name, f"moved to [helper_images] {new} = ...")
+
+    def resolve(self, table, name, values):
+        """Artifact IDs that names from release.toml stand for, in order, each once."""
+        ids = []
+        for value in values:
+            if value not in self.names:
+                defined = sorted(key for key in self.names if "." not in key)
+                hint = difflib.get_close_matches(value, sorted(self.names), n=1)
+                suffix = f" (did you mean '{hint[0]}'?)" if hint else ""
+                table.fail(name, f"{value!r} is not defined{suffix}; defined: {', '.join(defined) or '(none)'}")
+                continue
+            ids += [artifact_id for artifact_id in self.names[value] if artifact_id not in ids]
+        return tuple(ids)
+
+    def store_artifacts(self, table, required):
+        values = table.str_list("artifacts", _REQUIRED if required else ())
+        if not isinstance(values, tuple):
+            return ()
+        if required and not values:
+            table.fail("artifacts", "must not be empty")
+        if len(set(values)) != len(values):
+            table.fail("artifacts", "must not repeat a name")
+        return self.resolve(table, "artifacts", values)
+
+    def source(self, table, needs=(), required=True):
+        """from = bucket or github: where a channel downloads; checked once the stores are parsed."""
+        value = table.str("from", _REQUIRED if required else None)
+        if isinstance(value, str) and value not in ("bucket", "github"):
+            return table.fail("from", "must be bucket or github")
+        if isinstance(value, str):
+            self.uses.append((table.key("from"), value, tuple(needs)))
         return value
 
     def project(self, table):
@@ -314,16 +359,18 @@ class _Parser:
                     old.fail(key, f"moved to [{key}]")
                 else:
                     old.fail(key, "removed: install files in the Dockerfile's last stage, at their installed paths")
-        appimage = top.table("appimage") or _Table({}, "appimage", self.problems)
+        appimage = top.table("appimage")
         package = Package(
             lint_overrides=self.lint_overrides(top.table("lint")),
-            appimage=AppImage(
+            appimage=appimage
+            and AppImage(
                 binary=self.package_path(appimage, "binary", f"/usr/bin/{project_id}"),
                 icon=self.package_path(appimage, "icon", None),
                 desktop=self.package_path(appimage, "desktop", None),
             ),
         )
-        appimage.close()
+        if appimage is not None:
+            appimage.close()
         return package
 
     def relations(self, table, fields, grammar):
@@ -348,23 +395,51 @@ class _Parser:
         scripts.close()
         return paths
 
+    def repository(self, table, name, prefix, history=HISTORY, **extra):
+        """[<format>.repository]: a repository in the bucket, its history, and extra keys."""
+        section = table.table("repository")
+        if section is None:
+            return None
+        from_ = section.str("from", _REQUIRED)
+        if isinstance(from_, str) and from_ != "bucket":
+            section.fail("from", "must be bucket")
+        value = section.str("history")
+        if isinstance(value, str) and value not in history:
+            if value == "direct":
+                value = section.fail("history", "renamed to bucket")
+            elif value in HISTORY:
+                value = section.fail("history", f"must be {' or '.join(history)}; {value} is supported for apt and rpm only")
+            else:
+                value = section.fail("history", f"must be one of: {', '.join(history)}")
+        repository = name(
+            prefix=self.object_prefix(section, "prefix", prefix),
+            history=value,
+            **{key: section.str(key, default, pattern=SAFE_IDENTIFIER) for key, default in extra.items()},
+        )
+        if from_ == "bucket":
+            self.uses.append((section.key("from"), from_, ()))
+        section.close()
+        return repository
+
     def deb(self, table, project_id):
+        self.moved_image(table, "helper_image", "apt")
         return Deb(
             package_name=table.str("package_name", project_id, pattern=SAFE_IDENTIFIER),
             relations=self.relations(table, DEB_RELATIONS, DEB_RELATION),
             scripts=self.scripts(table, DEB_SCRIPTS),
             section=table.str("section", "utils"),
             priority=table.str("priority", "optional"),
-            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["deb"] or _REQUIRED),
+            repository=self.repository(table, AptRepository, "apt", suite="stable", component="main"),
         )
 
     def rpm(self, table, project_id):
+        self.moved_image(table, "helper_image", "rpm")
         return Rpm(
             package_name=table.str("package_name", project_id, pattern=SAFE_IDENTIFIER),
             release=table.str("release", "1", pattern=SAFE_VERSION),
             relations=self.relations(table, RPM_RELATIONS, RPM_RELATION),
             scripts=self.scripts(table, RPM_SCRIPTS),
-            helper_image=self.helper_image(table, "helper_image", DEFAULT_IMAGES["rpm"] or _REQUIRED),
+            repository=self.repository(table, RpmRepository, "rpm"),
         )
 
     def apk(self, table, project):
@@ -373,6 +448,7 @@ class _Parser:
             release=table.str("release", "0", pattern=re.compile(r"[0-9]+")),
             stage=table.str("stage", pattern=SAFE_IDENTIFIER),
             depends=table.str_list("depends"),
+            repository=self.repository(table, ApkRepository, "alpine", history=("bucket",)),
         )
         if isinstance(apk.depends, tuple):
             for value in apk.depends:
@@ -387,10 +463,15 @@ class _Parser:
                 )
         return apk
 
-    def artifacts(self, table, project, build, deb, rpm, apk):
-        """Built packages under fixed IDs, plus [artifacts.<id>] files."""
+    def artifacts(self, table, project, build, sections):
+        """One file per declared format and platform, the install script, and [artifacts.<name>] files.
+
+        sections holds the parsed [deb], [rpm], [apk], and the declared [archive], [appimage],
+        and [install_script]. Each becomes a name release.toml may use.
+        """
         artifacts = {}
         version = project.version
+        deb, rpm, apk = sections.get("deb"), sections.get("rpm"), sections.get("apk")
         names = (version, project.id, deb and deb.package_name, rpm and rpm.package_name, rpm and rpm.release,
                  apk and apk.package_name, apk and apk.release)
         if not any(value is _INVALID for value in names):
@@ -399,16 +480,26 @@ class _Parser:
                     "deb": deb and f"{deb.package_name}_{version}_{arch.deb}.deb",
                     "rpm": rpm and f"{rpm.package_name}-{version.replace('-', '.')}-{rpm.release}.{arch.rpm}.rpm",
                     "apk": apk and f"{apk.package_name}-{apk_version(version, apk.release)}.{arch.rpm}.apk",
-                    "tar": f"{project.id}_{version}_linux_{arch.deb}.tar.gz",
+                    "archive": f"{project.id}_{version}_linux_{arch.deb}.tar.gz",
                     "appimage": f"{project.id}-{version}-{arch.rpm}.AppImage",
                 }
-                for fmt, file in files.items():
-                    if file:
-                        artifact_id = f"{fmt}.{arch.deb}"
-                        artifacts[artifact_id] = Artifact(artifact_id, file, format=fmt, arch=arch)
+                for section, file in files.items():
+                    if sections.get(section):
+                        artifact_id = f"{section}.{arch.deb}"
+                        artifacts[artifact_id] = Artifact(artifact_id, file, format=PLATFORM_SECTIONS[section], arch=arch)
+            if sections.get(INSTALL_SCRIPT):
+                artifacts[INSTALL_SCRIPT] = Artifact(INSTALL_SCRIPT, f"{project.id}-install.sh", format="install")
+        for section in PLATFORM_SECTIONS:
+            ids = tuple(artifact_id for artifact_id in artifacts if artifact_id.startswith(f"{section}."))
+            if ids:
+                self.names[section] = ids
+                self.names.update({artifact_id: (artifact_id,) for artifact_id in ids})
+        if INSTALL_SCRIPT in artifacts:
+            self.names[INSTALL_SCRIPT] = (INSTALL_SCRIPT,)
         if table is None:
             return artifacts
         files = {artifact.file for artifact in artifacts.values()}
+        reserved = (*PLATFORM_SECTIONS, INSTALL_SCRIPT, "tar")
         for artifact_id, value in table.data.items():
             table.read.add(artifact_id)
             label = table.key(artifact_id)
@@ -416,10 +507,10 @@ class _Parser:
                 self.problems.append(f"{label}: must be a table with file = ...; pattern lists are removed")
                 continue
             if not ARTIFACT_ID.fullmatch(artifact_id):
-                self.problems.append(f"{label}: ID must be lowercase letters, digits, '.', '_' or '-'")
+                self.problems.append(f"{label}: name must be lowercase letters, digits, '.', '_' or '-'")
                 continue
-            if artifact_id.split(".", 1)[0] in BUILT_FORMATS:
-                self.problems.append(f"{label}: IDs starting with {', '.join(BUILT_FORMATS)} are reserved")
+            if artifact_id.split(".", 1)[0] in reserved:
+                self.problems.append(f"{label}: names starting with {', '.join(reserved)} are reserved")
                 continue
             entry = _Table(value, label, self.problems)
             file = entry.str("file", _REQUIRED)
@@ -433,19 +524,21 @@ class _Parser:
                 files.add(file)
             source = self.path(entry, "source", _REQUIRED) if entry.has("source") else None
             artifacts[artifact_id] = Artifact(artifact_id, file, source=source)
+            self.names[artifact_id] = (artifact_id,)
             entry.close()
         return artifacts
 
-    def artifact_ids(self, table):
-        ids = table.str_list("artifacts", _REQUIRED)
-        if isinstance(ids, tuple) and not ids:
-            ids = table.fail("artifacts", "must not be empty")
-        if isinstance(ids, tuple) and len(set(ids)) != len(ids):
-            ids = table.fail("artifacts", "must not repeat an ID")
-        return ids
-
-    def direct(self, table):
-        return Direct(artifacts=self.artifact_ids(table))
+    def bucket(self, table, project):
+        url = table.str("url", _REQUIRED)
+        if isinstance(url, str) and not url.startswith("https://"):
+            url = table.fail("url", "must be an https:// URL")
+        return Bucket(
+            url=url,
+            origin=table.str("origin", project.id, pattern=SAFE_IDENTIFIER),
+            label=_single_line(table, "label", project.name),
+            prefix=self.object_prefix(table, "prefix", "releases"),
+            artifacts=self.store_artifacts(table, required=False),
+        )
 
     def github(self, table, project):
         url = GITHUB_URL.fullmatch(project.repository) if isinstance(project.repository, str) else None
@@ -456,73 +549,16 @@ class _Parser:
             tag = _render(table, "tag", tag, project.version)
         if isinstance(tag, str) and (not GIT_TAG.fullmatch(tag) or ".." in tag or tag.endswith(".lock")):
             tag = table.fail("tag", f"not a valid tag: {tag!r}")
-        return GitHub(repository=repository, tag_template=template, tag=tag, artifacts=self.artifact_ids(table))
-
-    def downloads(self, table, direct, github, hosting):
-        """[downloads] from; without the section, the only configured destination."""
-        if table is None:
-            configured = [name for name, section in (("direct", direct), ("github", github)) if section]
-            if len(configured) != 1 or (configured == ["direct"] and hosting.public_base_url is None):
-                return None
-            table = _Table({"from": configured[0]}, "downloads", self.problems)
-        host = table.str("from", _REQUIRED)
-        if isinstance(host, str) and host not in ("direct", "github"):
-            return table.fail("from", "must be direct or github")
-        if host is _INVALID:
-            return host
-        destination = {"direct": direct, "github": github}[host]
-        if destination is None:
-            return table.fail("from", f"{host} requires a [{host}] section")
-        if host == "github":
-            if not isinstance(destination.repository, str) or not isinstance(destination.tag, str):
-                return _INVALID
-            base_url = f"https://github.com/{destination.repository}/releases/download/{destination.tag}"
-        elif hosting.public_base_url is None:
-            return table.fail("from", "direct requires hosting.public_base_url")
-        else:
-            base_url = f"{hosting.public_base_url.rstrip('/')}/{hosting.release_prefix}"
-        published = destination.artifacts if isinstance(destination.artifacts, tuple) else ()
-        return Downloads(host=host, base_url=base_url, published=frozenset(published))
-
-    def hosting(self, table, project):
-        table = table or _Table({}, "hosting", self.problems)
-        url = table.str("public_base_url")
-        if isinstance(url, str) and not url.startswith("https://"):
-            url = table.fail("public_base_url", "must be an https:// URL")
-        for legacy in ("apt_prefix", "rpm_prefix"):
-            if table.has(legacy):
-                table.read.add(legacy)
-                table.fail(legacy, f"replaced by [hosting.{legacy[:3]}] prefix = ...")
-        apt = table.table("apt")
-        for moved in ("origin", "label"):
-            if apt is not None and apt.has(moved):
-                apt.read.add(moved)
-                apt.fail(moved, f"moved to [hosting] {moved} = ...")
-        rpm = table.table("rpm")
-        apk = table.table("apk")
-        if table.has("aur"):
-            table.read.add("aur")
-            table.fail("aur", "removed: move maintainer to [aur]; host and ssh_user are fixed")
-        hosting = Hosting(
-            public_base_url=url,
-            origin=table.str("origin", project.id, pattern=SAFE_IDENTIFIER),
-            label=_single_line(table, "label", project.name),
-            release_prefix=self.object_prefix(table, "release_prefix", "releases"),
-            apt=apt
-            and AptHosting(
-                prefix=self.object_prefix(apt, "prefix", "apt"),
-                suite=apt.str("suite", "stable", pattern=SAFE_IDENTIFIER),
-                component=apt.str("component", "main", pattern=SAFE_IDENTIFIER),
-                history=_history(apt),
-            ),
-            rpm=rpm and RpmHosting(prefix=self.object_prefix(rpm, "prefix", "rpm"), history=_history(rpm)),
-            apk=apk and ApkHosting(prefix=self.object_prefix(apk, "prefix", "alpine"), history=_history(apk)),
+        return GitHub(
+            repository=repository, tag_template=template, tag=tag, artifacts=self.store_artifacts(table, required=True)
         )
-        for section in (apt, rpm, apk):
-            if section is not None:
-                section.close()
-        table.close()
-        return hosting
+
+    def install_script(self, table):
+        archives = self.names.get("archive", ())
+        if table.has("from") and not archives:
+            table.read.add("from")
+            return InstallScript(download_from=table.fail("from", "downloads the archive; add [archive]"))
+        return InstallScript(download_from=self.source(table, archives, required=False))
 
     def aur(self, table, project):
         moved = {
@@ -543,6 +579,7 @@ class _Parser:
             if table.has(key):
                 table.read.add(key)
                 table.fail(key, f"moved to {new}")
+        self.moved_image(table, "srcinfo_helper_image", "aur")
         source = table.table("source") if isinstance(table.data.get("source"), dict) else None
         canonical = project.id
         if source is not None:
@@ -560,12 +597,12 @@ class _Parser:
                 depends=entry.str_list("depends") if kind == "bin" else (),
                 provides=entry.str_list("provides", None),
                 conflicts=entry.str_list("conflicts", None),
+                download_from=self.source(entry, AUR_ARCHIVES) if kind == "bin" else None,
             ))
             entry.close()
         if not packages and not any(key in moved for key in table.data):
             table.fail("source", "add [aur.source], [aur.git], or [aur.bin]")
         aur = Aur(
-            srcinfo_helper_image=self.helper_image(table, "srcinfo_helper_image", DEFAULT_IMAGES["aur"] or _REQUIRED),
             maintainer=table.str("maintainer", project.maintainer),
             canonical=canonical,
             packages=tuple(packages),
@@ -600,35 +637,47 @@ class _Parser:
         archives = []
         entries = table.table("archives")
         if entries is None:
-            table.fail("archives", "required: { macos_amd64 = ID, macos_arm64 = ID, linux_amd64 = ID, ... }")
+            table.fail("archives", "required: { macos_amd64 = NAME, macos_arm64 = NAME, linux = NAME, ... }")
         else:
             renamed = {"x86_64": "macos_amd64", "arm64": "macos_arm64", "universal": "macos"}
+            keys = {}
             for key in entries.data:
-                artifact_id = entries.str(key, _REQUIRED)
+                name = entries.str(key, _REQUIRED)
                 if key in renamed:
                     entries.fail(key, f"renamed to {renamed[key]}")
-                elif key not in HOMEBREW_ARCHIVES:
-                    entries.fail(key, f"must be one of: {', '.join(HOMEBREW_ARCHIVES)}")
-                elif isinstance(artifact_id, str):
-                    if artifact_id in artifacts:
-                        os, cpu = HOMEBREW_ARCHIVES[key]
-                        archives.append(HomebrewArchive(artifact=artifacts[artifact_id], os=os, cpu=cpu))
-                    else:
-                        entries.fail(key, f"unknown artifact ID {artifact_id!r}")
-            keys = set(entries.data)
-            if keys & set(HOMEBREW_ARCHIVES) and not keys & set(renamed):
+                elif key not in (*HOMEBREW_ARCHIVES, "linux"):
+                    entries.fail(key, f"must be one of: {', '.join((*HOMEBREW_ARCHIVES, 'linux'))}")
+                elif isinstance(name, str):
+                    ids = self.resolve(entries, key, [name])
+                    if key == "linux":
+                        arches = {artifacts[artifact_id].arch: artifact_id for artifact_id in ids}
+                        if not ids:
+                            continue
+                        if None in arches or len(arches) != len(ids):
+                            entries.fail(key, f"{name!r} must name one file per platform, such as archive")
+                            continue
+                        keys.update({f"linux_{arch.deb}": artifact_id for arch, artifact_id in arches.items()})
+                    elif len(ids) > 1:
+                        entries.fail(key, f"{name!r} names {len(ids)} files; name one, such as {ids[0]!r}")
+                    elif ids:
+                        keys[key] = ids[0]
+            for key, artifact_id in keys.items():
+                os, cpu = HOMEBREW_ARCHIVES[key]
+                archives.append(HomebrewArchive(artifact=artifacts[artifact_id], os=os, cpu=cpu))
+            if keys and not set(entries.data) & set(renamed):
                 macos = sorted(key for key in keys if key.startswith("macos"))
                 linux = sorted(key for key in keys if key.startswith("linux"))
                 if macos not in ([], ["macos"], ["macos_amd64", "macos_arm64"]):
                     table.fail("archives", "macOS needs macos_amd64 and macos_arm64, or one universal macos")
                 if linux not in ([], ["linux_amd64", "linux_arm64"]):
                     table.fail("archives", "Linux needs linux_amd64 and linux_arm64")
-            elif not keys:
+            elif not entries.data:
                 table.fail("archives", "must not be empty")
             entries.close()
         binary = self.relative(table, "binary", project_id)
         return Homebrew(
             tap=tap,
+            download_from=self.source(table, tuple(archive.artifact.id for archive in archives)),
             formula=table.str("formula", _REQUIRED, pattern=re.compile(r"[a-z0-9][a-z0-9+._-]*")),
             remote=table.str("remote", default_remote),
             branch=table.str("branch", "main"),
@@ -665,33 +714,28 @@ def _render(table, name, template, version):
     return rendered
 
 
-def _check_references(problems, artifacts, destinations, downloads, aur, homebrew):
-    """Every referenced ID exists, and every downloaded file is published by [downloads].from."""
-    for name, destination in destinations.items():
-        if destination is not None and isinstance(destination.artifacts, tuple):
-            for artifact_id in destination.artifacts:
-                if artifact_id not in artifacts:
-                    known = ", ".join(sorted(artifacts))
-                    problems.append(f"{name}.artifacts: unknown ID {artifact_id!r}; known: {known}")
-    needs = {}
-    if aur is not None and aur.package("bin"):
-        needs["aur.bin"] = AUR_ARCHIVES
-    if homebrew is not None:
-        needs["homebrew.archives"] = tuple(archive.artifact.id for archive in homebrew.archives)
-    for key, ids in needs.items():
-        if downloads is None:
-            problems.append(f"{key}: requires [downloads] from = ...")
-        elif isinstance(downloads, Downloads):
-            missing = [artifact_id for artifact_id in ids if artifact_id not in downloads.published]
-            if missing:
-                problems.append(f"{key}: [downloads] from = {downloads.host} does not publish {', '.join(missing)}")
+def _check_uses(problems, uses, stores):
+    """Each from names a store that exists and publishes what its channel downloads."""
+    for key, name, needs in uses:
+        store = stores.get(name)
+        if store is None:
+            problems.append(f"{key}: {name} requires a [{name}] section")
+            continue
+        missing = [artifact_id for artifact_id in needs if artifact_id not in store.artifacts]
+        if missing:
+            problems.append(f"{key}: [{name}] artifacts must include {', '.join(_names(missing))}")
 
 
-def _history(table):
-    value = table.str("history")
-    if isinstance(value, str) and value not in HISTORY:
-        return table.fail("history", f"must be one of: {', '.join(HISTORY)}")
-    return value
+def _names(ids):
+    """Artifact IDs as release.toml names them: archive for every archive.<arch>, else the ID."""
+    sections = []
+    for artifact_id in ids:
+        section = artifact_id.split(".", 1)[0] if "." in artifact_id else artifact_id
+        if section in PLATFORM_SECTIONS and section not in sections:
+            sections.append(section)
+        elif section not in PLATFORM_SECTIONS:
+            sections.append(artifact_id)
+    return sections
 
 
 def _single_line(table, name, default):
@@ -712,6 +756,16 @@ def load_config(path):
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(path, [str(error)]) from None
     return parse_config(data, path.parent, path)
+
+
+REMOVED_SECTIONS = {
+    "release": "release.artifacts: replaced by [artifacts.<name>] and [bucket] or [github] artifacts",
+    "hosting": "hosting: replaced by [bucket] url, origin, label, prefix and [deb.repository], "
+    "[rpm.repository], [apk.repository]",
+    "direct": "direct: moved to [bucket] artifacts",
+    "downloads": "downloads: removed; set from in [aur.bin], [homebrew], and [install_script]",
+    "install": "install: replaced by [install_script]",
+}
 
 
 def parse_config(data, root, path="release.toml"):
@@ -739,55 +793,48 @@ def parse_config(data, root, path="release.toml"):
         table.close()
         return value
 
+    for name, message in REMOVED_SECTIONS.items():
+        if top.has(name):
+            top.read.add(name)
+            problems.append(message)
     build = section("build", parser.build) or parser.build(_Table({}, "build", problems))
     package = parser.package(top, project.id)
     deb = section("deb", parser.deb, project.id)
     rpm = section("rpm", parser.rpm, project.id)
     apk = section("apk", parser.apk, project)
-    if top.has("release"):
-        top.read.add("release")
-        problems.append("release.artifacts: replaced by [artifacts.<id>] and [direct].artifacts")
-    artifacts = parser.artifacts(top.table("artifacts"), project, build, deb, rpm, apk)
-    direct = section("direct", parser.direct)
+    declared = {"deb": deb, "rpm": rpm, "apk": apk, "appimage": package.appimage}
+    for name in ("archive", INSTALL_SCRIPT):
+        table = top.table(name)
+        declared[name] = table
+    artifacts = parser.artifacts(top.table("artifacts"), project, build, declared)
+    archive = declared["archive"]
+    if archive is not None:
+        archive.close()
+    install_table = declared[INSTALL_SCRIPT]
+    install_script = install_table and parser.install_script(install_table)
+    if install_table is not None:
+        install_table.close()
+    bucket = section("bucket", parser.bucket, project)
     github = section("github", parser.github, project)
-    hosting = parser.hosting(top.table("hosting"), project)
-    downloads_table = top.table("downloads")
-    downloads = parser.downloads(downloads_table, direct, github, hosting)
-    if downloads_table is not None:
-        downloads_table.close()
+    helper_images = parser.helper_images(top.table("helper_images"))
     aur = section("aur", parser.aur, project)
     homebrew = section("homebrew", parser.homebrew, project.id, artifacts)
     docker = section("docker", parser.docker, build)
-    install = section("install", lambda table: True) or False
     top.close()
-    _check_references(problems, artifacts, {"direct": direct, "github": github}, downloads, aur, homebrew)
-    for repository, format_section, format in (("apt", deb, "deb"), ("rpm", rpm, "rpm"), ("apk", apk, "apk")):
-        section = getattr(hosting, repository)
-        if section is not None:
-            if format_section is None:
-                problems.append(f"hosting.{repository}: requires [{format}]")
-            if section.history == "github" and repository == "apk":
-                problems.append("hosting.apk.history: must be direct; github is supported for apt and rpm only")
-            elif section.history == "github":
-                key = f"hosting.{repository}.history"
-                if github is None:
-                    problems.append(f"{key}: github requires a [github] section")
-                elif isinstance(github.artifacts, tuple):
-                    needed = [f"{format}.{arch.deb}" for arch in build.archs]
-                    missing = [artifact_id for artifact_id in needed if artifact_id not in github.artifacts]
-                    if missing:
-                        problems.append(f"{key}: github.artifacts must include {', '.join(missing)}")
-                if hosting.public_base_url is None:
-                    problems.append(f"{key}: github requires hosting.public_base_url to check the redirect")
 
-    if install:
-        tar = downloads and any(f"tar.{arch.deb}" in downloads.published for arch in build.archs)
-        if not (hosting.apt or hosting.rpm or hosting.apk or tar):
-            problems.append(
-                "install: needs [hosting.apt], [hosting.rpm], [hosting.apk], or a tar.<arch> that [downloads].from publishes"
-            )
-        if (hosting.apt or hosting.rpm or hosting.apk) and hosting.public_base_url is None:
-            problems.append("install: requires hosting.public_base_url for the package repositories")
+    repositories = [(name, section, section.repository) for name, section in (("apt", deb), ("rpm", rpm), ("apk", apk))
+                    if section and section.repository]
+    for name, format_section, repository in repositories:
+        if repository.history == "github":
+            format = {"apt": "deb", "rpm": "rpm"}[name]
+            parser.uses.append((f"{format}.repository.history", "github", parser.names.get(format, ())))
+    _check_uses(problems, parser.uses, {"bucket": bucket, "github": github})
+
+    if install_script and not repositories and install_script.download_from is None:
+        problems.append("install_script: needs a [<format>.repository] or from = bucket or github with [archive]")
+    for name, needed in (("apt", deb), ("rpm", rpm), ("aur", aur)):
+        if needed and getattr(helper_images, name) is None:
+            problems.append(f"helper_images.{name}: required; this yesb version names no default image")
 
     if deb or rpm or apk:
         for name in ("description", "maintainer", "license"):
@@ -805,12 +852,11 @@ def parse_config(data, root, path="release.toml"):
         rpm=rpm,
         apk=apk,
         artifacts=artifacts,
-        direct=direct,
+        bucket=bucket,
         github=github,
-        downloads=downloads,
-        hosting=hosting,
+        helper_images=helper_images,
         aur=aur,
         homebrew=homebrew,
         docker=docker,
-        install=install,
+        install_script=install_script,
     )

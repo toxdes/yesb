@@ -22,7 +22,7 @@ def package_file(config):
 
 def find_packages(config):
     """Built packages by repository key."""
-    prefix, file = config.hosting.apk.prefix, package_file(config)
+    prefix, file = config.apk.repository.prefix, package_file(config)
     paths = config.output_paths(f"apk.{arch.deb}" for arch in config.build.archs)
     return {f"{prefix}/{arch.rpm}/{file}": path for arch, path in zip(config.build.archs, paths)}
 
@@ -41,7 +41,7 @@ def stage(config, repo, packages, indexes, signer):
 
     indexes maps each arch directory to the entries to keep from its current index.
     """
-    prefix = config.hosting.apk.prefix
+    prefix = config.apk.repository.prefix
     manifest = set()
     for key, path in packages.items():
         arch = PurePosixPath(key).parent.name
@@ -50,7 +50,7 @@ def stage(config, repo, packages, indexes, signer):
         shutil.copyfile(path, destination)
         entries = sorted([*indexes.get(arch, []), apk.index_entry(path.read_bytes())], key=index_order)
         index = f"{prefix}/{arch}/{INDEX}"
-        (repo / index).write_bytes(apk.write_index(entries, config.hosting.label, signer))
+        (repo / index).write_bytes(apk.write_index(entries, config.bucket.label, signer))
         manifest |= {key, index}
     if signer:
         key = f"{prefix}/{signer.name}"
@@ -65,18 +65,18 @@ def index_order(entry):
 
 
 def lock_key(config):
-    return f"{config.hosting.apk.prefix}/.publish.lock"
+    return f"{config.apk.repository.prefix}/.publish.lock"
 
 
 def check_key(context, plan, existing, signer):
     """Block unless the repository's key, if any, is this origin's and matches APK_PRIVATE_KEY_FILE."""
-    prefix = context.config.hosting.apk.prefix
+    prefix = context.config.apk.repository.prefix
     for key in sorted(existing):
         path = PurePosixPath(key)
         if str(path.parent) == prefix and path.name.endswith(".rsa.pub") and path.name != signer.name:
             plan.blockers.append(
-                f"{key} exists, so this repository's [hosting] origin is {path.name.removesuffix('.rsa.pub')!r}, "
-                f"not {context.config.hosting.origin!r}; projects sharing a repository must use the same origin"
+                f"{key} exists, so this repository's [bucket] origin is {path.name.removesuffix('.rsa.pub')!r}, "
+                f"not {context.config.bucket.origin!r}; projects sharing a repository must use the same origin"
             )
     published = context.bucket.read_text_optional(f"{prefix}/{signer.name}")
     if published is not None and published.encode() != signer.public_key:
@@ -93,7 +93,7 @@ def check_signatures(plan, packages, signer):
 def kept_entries(context, existing, packages, arch, stale):
     """Entries of the current arch index to keep; collect keys of this package's replaced files in stale."""
     config = context.config
-    prefix = config.hosting.apk.prefix
+    prefix = config.apk.repository.prefix
     path = context.workdir / f"{arch}-{INDEX}"
     current = path.read_bytes() if context.bucket.download_optional(f"{prefix}/{arch}/{INDEX}", path) else None
     kept = []
@@ -102,7 +102,7 @@ def kept_entries(context, existing, packages, arch, stale):
         if fields["P"] != config.apk.package_name:
             kept.append(text)
         elif key not in packages:
-            if config.hosting.apk.history == "direct" and key in existing:
+            if config.apk.repository.history == "bucket" and key in existing:
                 kept.append(text)
             elif key in existing:
                 stale.append(key)
@@ -113,11 +113,11 @@ def plan(context):
     config = context.config
     if config.apk is None:
         raise RuntimeError("apk: add an [apk] section")
-    prefix, package_name, version = config.hosting.apk.prefix, config.apk.package_name, config.project.version
+    prefix, package_name, version = config.apk.repository.prefix, config.apk.package_name, config.project.version
     result = Plan("apk")
     packages = find_packages(config)
     existing = set(context.bucket.list(prefix))
-    signer = apk.signer_from_env(config.hosting.origin)
+    signer = apk.signer_from_env(config.origin)
     if signer is None:
         result.blockers.append(f"{apk.KEY_ENV} is required; apk refuses unsigned repositories")
         return result
@@ -148,11 +148,11 @@ def plan(context):
 
 def serve_repository(config, workdir):
     """Serve this release alone for local install tests."""
-    if config.hosting.apk is None:
-        raise RuntimeError("hosting.apk: required for an Alpine repository")
-    signer = apk.signer_from_env(config.hosting.origin)
+    if not (config.apk and config.apk.repository):
+        raise RuntimeError("apk.repository: required for an Alpine repository")
+    signer = apk.signer_from_env(config.origin)
     stage(config, workdir / "repo", find_packages(config), {}, signer)
-    prefix, package_name = config.hosting.apk.prefix, config.apk.package_name
+    prefix, package_name = config.apk.repository.prefix, config.apk.package_name
     trust = (
         [f"wget -O /etc/apk/keys/{signer.name} http://localhost:{{port}}/{prefix}/{signer.name}"]
         if signer

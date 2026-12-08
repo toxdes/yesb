@@ -26,11 +26,14 @@ reason = "greet is linked statically so one binary runs on every distribution"
 
 [rpm]
 
-[direct]
-artifacts = ["tar.amd64"]
+[archive]
 
-[aur]
-srcinfo_helper_image = "yesb-fixture/aur-helper@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+[bucket]
+url = "https://packages.example.com"
+artifacts = ["archive"]
+
+[helper_images]
+aur = "yesb-fixture/aur-helper@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 [aur.git]
 recipe = "packaging/PKGBUILD"

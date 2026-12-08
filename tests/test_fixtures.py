@@ -22,12 +22,15 @@ HELPERS = {
 }
 
 
+# [helper_images] keys and the HELPERS entry each takes.
+HELPER_KEYS = {"apt": "deb", "rpm": "rpm", "aur": "aur"}
+
+
 def configure(release, helpers):
     """Pin the running yesb and point every helper image at the test images."""
     text = re.sub(r'^yesb = ".*"$', f'yesb = "{__version__}"', release.read_text(), count=1, flags=re.M)
-    text = text.replace("[deb]\n", f'[deb]\nhelper_image = "{helpers["deb"]}"\n')
-    text = text.replace("[rpm]\n", f'[rpm]\nhelper_image = "{helpers["rpm"]}"\n')
-    text = re.sub(r'srcinfo_helper_image = ".*"', f'srcinfo_helper_image = "{helpers["aur"]}"', text)
+    text = re.sub(r"^\[helper_images\]\n(?:\w+ = .*\n)*", "", text, flags=re.M)
+    text += "\n[helper_images]\n" + "".join(f'{name} = "{helpers[key]}"\n' for name, key in HELPER_KEYS.items())
     release.write_text(text)
 
 

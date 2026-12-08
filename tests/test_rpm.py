@@ -165,9 +165,12 @@ maintainer = "Example <example@example.com>"
 license = "MIT"
 
 [rpm]
-helper_image = "example/rpm-helper@sha256:{"a" * 64}"
 
-[hosting.rpm]
+[bucket]
+url = "https://packages.example.com"
+
+[rpm.repository]
+from = "bucket"
 """
 
 

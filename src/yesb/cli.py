@@ -27,7 +27,7 @@ def _check(args):
     """Fail on what would stop a build or publish; warn about keys CI may set instead."""
     config = _config(args)
     configured = [target.name for target in TARGETS if target.configured(config)]
-    repositories = config.hosting.apt or config.hosting.rpm
+    repositories = [name for name, _, _ in config.repositories() if name in ("apt", "rpm")]
     tools = {"docker"}
     if config.rpm or repositories:
         tools.add("gpg")
@@ -43,15 +43,15 @@ def _check(args):
     unsigned = [what for what, on in (("RPMs", config.rpm), ("repositories", repositories)) if on]
     if unsigned and gpg_signer() is None:
         print(f"warning: GPG_KEY_ID is unset: {' and '.join(unsigned)} are unsigned", file=sys.stderr)
-    if config.apk and apk_signer(config.hosting.origin) is None:
+    if config.apk and apk_signer(config.origin) is None:
         print(f"warning: {APK_KEY_ENV} is unset: apks are unsigned and cannot be published", file=sys.stderr)
     print(f"{config.project.id} {config.project.version}: ok")
     print(f"targets: {' '.join(configured) or '(none)'}")
     if config.github:
-        for name in ("apt", "rpm"):
-            section = getattr(config.hosting, name)
-            if section is not None and section.history is None:
-                print(f'hint: [hosting.{name}] history = "github" keeps earlier versions installable')
+        for name, section, repository in config.repositories():
+            if name != "apk" and repository.history is None:
+                format = "deb" if name == "apt" else name
+                print(f'hint: [{format}.repository] history = "github" keeps earlier versions installable')
 
 
 def _build(args):

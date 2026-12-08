@@ -21,9 +21,9 @@ TARGETS = (
     ("aur", "AUR, a generated -bin package"),
     ("homebrew", "Homebrew"),
     ("github", "GitHub releases"),
-    ("direct", "direct downloads"),
+    ("bucket", "downloads from the bucket"),
     ("docker", "Docker image"),
-    ("install", "install script"),
+    ("install_script", "curl | sh install script"),
 )
 PLATFORMS = (("amd64", "amd64"), ("arm64", "arm64"))
 LICENSE_FILES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING")
@@ -54,7 +54,7 @@ QUESTIONS = (
     Question("version_file", "Version file", "path holding the version"),
     Question("targets", "Publish to", "comma-separated: " + ",".join(key for key, _ in TARGETS)),
     Question("platforms", "Platforms", "comma-separated: amd64,arm64"),
-    Question("packages_url", "Packages URL (apt, rpm, apk, direct)", "https:// URL that serves the bucket"),
+    Question("packages_url", "Bucket URL (apt, rpm, apk, downloads)", "https:// URL that serves the bucket"),
     Question("github", "GitHub repository", "<owner>/<repo>"),
     Question("tap", "Homebrew tap", "<owner>/tap"),
     Question("image", "Docker image", "such as docker.io/<owner>/<app_name>, no tag"),
@@ -106,25 +106,31 @@ def existing(root):
     platforms = data.get("build", {}).get("platforms") if isinstance(data.get("build"), dict) else None
     if isinstance(platforms, list):
         found["platforms"] = [platform.removeprefix("linux/") for platform in platforms]
-    hosting = data.get("hosting") if isinstance(data.get("hosting"), dict) else {}
+    def table(*keys):
+        value = data
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return value if isinstance(value, dict) else None
+
+    bucket = table("bucket") or {}
     targets = [
         key
         for key, present in (
-            ("apt", "apt" in hosting),
-            ("rpm", "rpm" in hosting),
-            ("apk", "apk" in hosting),
-            ("aur", "aur" in data),
-            ("homebrew", "homebrew" in data),
-            ("github", "github" in data),
-            ("direct", "direct" in data),
-            ("docker", "docker" in data),
-            ("install", "install" in data),
+            ("apt", table("deb", "repository")),
+            ("rpm", table("rpm", "repository")),
+            ("apk", table("apk", "repository")),
+            ("aur", table("aur")),
+            ("homebrew", table("homebrew")),
+            ("github", table("github")),
+            ("bucket", bucket.get("artifacts")),
+            ("docker", table("docker")),
+            ("install_script", table("install_script")),
         )
-        if present
+        if present is not None and present != []
     ]
     found["targets"] = targets
     for key, section, field in (
-        ("packages_url", hosting, "public_base_url"),
+        ("packages_url", bucket, "url"),
         ("tap", data.get("homebrew", {}), "tap"),
         ("image", data.get("docker", {}), "image"),
         ("github", data.get("github", {}), "repository"),
@@ -181,7 +187,7 @@ def default(key, answers, prefilled):
 def relevant(key, answers, root):
     targets = set(answers.get("targets", ()))
     if key == "packages_url":
-        return bool(targets & {"apt", "rpm", "apk", "direct"})
+        return bool(targets & {"apt", "rpm", "apk", "bucket"})
     if key == "github":
         return "github" in targets and not GITHUB_URL.fullmatch(answers.get("repository", ""))
     if key == "tap":
@@ -210,7 +216,7 @@ def problem(key, value, answers, root):
     if key in ("repository", "packages_url") and value and not re.fullmatch(r"https://\S+", value):
         return "use an https:// URL"
     if key == "packages_url" and not value:
-        return "apt, rpm, apk, and direct downloads are served from this URL"
+        return "apt, rpm, apk, and bucket downloads are served from this URL"
     if key == "version_file":
         path = root / value
         if not value or Path(value).is_absolute() or ".." in Path(value).parts:
@@ -223,10 +229,10 @@ def problem(key, value, answers, root):
                 return f"{value} holds {version!r}: use a version such as 1.2.3 or 1.2.3-rc1"
     if key == "targets":
         targets = set(value)
-        if targets & {"aur", "homebrew"} and not targets & {"github", "direct"}:
-            return "AUR and Homebrew download from GitHub releases or direct downloads: pick one"
-        if "install" in targets and not targets & {"apt", "rpm", "apk", "github", "direct"}:
-            return "the install script installs from apt, rpm, apk, GitHub releases, or direct downloads: pick one"
+        if targets & {"aur", "homebrew"} and not targets & {"github", "bucket"}:
+            return "AUR and Homebrew download from GitHub releases or the bucket: pick one"
+        if "install_script" in targets and not targets & {"apt", "rpm", "apk", "github", "bucket"}:
+            return "the install script installs from apt, rpm, apk, GitHub releases, or the bucket: pick one"
     if key == "platforms":
         if not value:
             return "pick at least one"
@@ -275,10 +281,13 @@ def toml_list(values):
 
 
 def release_toml(answers, root):
-    """release.toml for answers."""
+    """release.toml for answers: what yesb builds, where files are published, where users install from."""
     targets, archs = set(answers["targets"]), answers["platforms"]
-    tars = [f"tar.{arch}" for arch in archs]
+    repositories = [name for name in ("apt", "rpm", "apk") if name in targets]
+    stores = [name for name in ("bucket", "github") if name in targets]
+    source = toml_string(stores[0]) if stores else None
     macos = ["macos"] if "homebrew" in targets else []
+    script = ["install_script"] if "install_script" in targets and stores else []
     lines = [f"yesb = {toml_string(__version__)}", "", "[project]"]
     for key in ("id", "version_file", "description", "maintainer"):
         lines.append(f"{key} = {toml_string(answers[key])}")
@@ -288,54 +297,61 @@ def release_toml(answers, root):
     if license_file(root):
         lines.append(f"license_file = {toml_string(license_file(root))}")
     lines += ["", "[build]", f"platforms = {toml_list(f'linux/{arch}' for arch in archs)}"]
-    if "apt" in targets:
-        lines += ["", "[deb]"]
-    if "rpm" in targets:
-        lines += ["", "[rpm]"]
-    if "apk" in targets:
-        lines += ["", "[apk]"]
+
+    built = []
+    for name, section in (("apt", "deb"), ("rpm", "rpm"), ("apk", "apk")):
+        if name in targets:
+            built += ["", f"[{section}]"]
+    if stores:
+        built += ["", "[archive]"]
     if macos:
-        lines += [
+        built += [
             "",
             "[artifacts.macos]",
             f'file = "{answers["id"]}_{{version}}_darwin_universal.tar.gz"  # your macOS build writes this to dist/',
         ]
-    if "direct" in targets:
-        lines += ["", "[direct]", f"artifacts = {toml_list(tars + macos)}"]
+
+    published = []
+    if repositories or "bucket" in targets:
+        published += ["", "[bucket]", f"url = {toml_string(answers['packages_url'])}"]
+        if repositories:
+            published.append(f"origin = {toml_string(answers['id'])}")
+        if "bucket" in targets:
+            published.append(f"artifacts = {toml_list(['archive', *macos, *script])}")
     if "github" in targets:
-        packages = [f"deb.{arch}" for arch in archs if "apt" in targets] + [f"rpm.{arch}" for arch in archs if "rpm" in targets]
-        lines += ["", "[github]"]
+        packages = [section for name, section in (("apt", "deb"), ("rpm", "rpm")) if name in targets]
+        published += ["", "[github]"]
         if answers.get("github"):
-            lines.append(f"repository = {toml_string(answers['github'])}")
-        lines.append(f"artifacts = {toml_list(packages + tars + macos)}")
-    if {"direct", "github"} <= targets:
-        lines += ["", "[downloads]", 'from = "direct"']
-    if targets & {"apt", "rpm", "apk", "direct"}:
-        lines += ["", "[hosting]", f"public_base_url = {toml_string(answers['packages_url'])}"]
-    if "apt" in targets:
-        lines += ["", "[hosting.apt]"]
-    if "rpm" in targets:
-        lines += ["", "[hosting.rpm]"]
-    if "apk" in targets:
-        lines += ["", "[hosting.apk]"]
+            published.append(f"repository = {toml_string(answers['github'])}")
+        published += ['tag = "v{version}"', f"artifacts = {toml_list([*packages, 'archive', *macos, *script])}"]
+
+    channels = []
+    for name, section in (("apt", "deb"), ("rpm", "rpm"), ("apk", "apk")):
+        if name in targets:
+            channels += ["", f"[{section}.repository]", 'from = "bucket"']
+    if "install_script" in targets:
+        channels += ["", "[install_script]"] + ([f"from = {source}"] if source else [])
     if "aur" in targets:
-        lines += ["", "[aur.bin]"]
+        channels += ["", "[aur.bin]", f"from = {source}"]
     if "homebrew" in targets:
-        lines += [
+        channels += [
             "",
             "[homebrew]",
             f"tap = {toml_string(answers['tap'])}",
+            f"from = {source}",
             f"formula = {toml_string(answers['id'])}",
             "",
             "[homebrew.archives]",
             'macos = "macos"',
         ]
         if set(archs) == {"amd64", "arm64"}:
-            lines += ['linux_amd64 = "tar.amd64"', 'linux_arm64 = "tar.arm64"']
+            channels.append('linux = "archive"')
     if "docker" in targets:
-        lines += ["", "[docker]", f"image = {toml_string(answers['image'])}"]
-    if "install" in targets:
-        lines += ["", "[install]"]
+        channels += ["", "[docker]", f"image = {toml_string(answers['image'])}"]
+    for title, block in (("What yesb builds", built), ("Where files are published", published),
+                         ("Where users install from", channels)):
+        if block:
+            lines += ["", f"# {title}", *block]
     return "\n".join(lines) + "\n"
 
 

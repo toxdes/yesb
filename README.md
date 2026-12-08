@@ -1,7 +1,7 @@
 # yesb
 
-Build deb, rpm, apk, tar, and AppImage packages in Docker. Publish them to
-direct downloads, GitHub releases, APT, RPM, and Alpine repositories, the AUR,
+Build deb, rpm, apk, archive, and AppImage packages in Docker. Publish them to
+a bucket, GitHub releases, APT, RPM, and Alpine repositories, the AUR,
 Homebrew, and Docker registries.
 
 ## Quick start
@@ -29,15 +29,23 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64", "linux/arm64"]
 
+# What yesb builds
+
 [deb]
 
-[direct]
-artifacts = ["tar.amd64", "tar.arm64"]
+[archive]
 
-[hosting]
-public_base_url = "https://packages.example.com"
+# Where files are published
 
-[hosting.apt]
+[bucket]
+url = "https://packages.example.com"
+origin = "<app_name>"
+artifacts = ["archive"]
+
+# Where users install from
+
+[deb.repository]
+from = "bucket"
 ```
 
 The Dockerfile's last stage holds the files to install, at their installed
@@ -72,11 +80,11 @@ Every key is in the [`release.toml` reference](skills/yesb/references/release-to
 
 | Target | Section | Publishes |
 |---|---|---|
-| `direct` | `[direct]` | files and `.sha256` to S3 or R2 |
+| `bucket` | `[bucket]` | files and `.sha256` to S3 or R2 |
 | `github` | `[github]` | a release with files and `SHA256SUMS` |
-| `apt` | `[hosting.apt]` | a signed APT repository |
-| `rpm` | `[hosting.rpm]` | a signed RPM repository |
-| `apk` | `[hosting.apk]` | a signed Alpine repository |
+| `apt` | `[deb.repository]` | a signed APT repository in the bucket |
+| `rpm` | `[rpm.repository]` | a signed RPM repository in the bucket |
+| `apk` | `[apk.repository]` | a signed Alpine repository in the bucket |
 | `docker` | `[docker]` | `<image>:<version>` |
 | `aur` | `[aur]` | `<app_name>`, `<app_name>-git`, `<app_name>-bin` recipes |
 | `homebrew` | `[homebrew]` | `Formula/<app_name>.rb` |
@@ -85,11 +93,12 @@ Published files never change. To publish again, bump the version.
 
 ## Old versions
 
-APT and RPM repositories list only the current version. To keep older ones:
+Repositories list only the current version. To keep older ones:
 
 ```toml
-[hosting.apt]
-history = "github"                     # or "direct"
+[deb.repository]
+from = "bucket"
+history = "github"                     # or "bucket"
 ```
 
 `"github"` needs this redirect:
@@ -103,19 +112,23 @@ location /apt/pool/gh/ {
 ## Install script
 
 ```toml
-[install]                              # yesb build writes dist/install
+[install_script]
+from = "bucket"                        # where the archive fallback downloads
+
+[bucket]
+artifacts = ["archive", "install_script"]
 ```
 
-Serve `dist/install` from your site, then:
+`yesb build` writes `dist/<app_name>-install.sh`. Then:
 
 ```sh
-curl -fsSL https://example.com/install | sh
-curl -fsSL https://example.com/install | MYAPP_VERSION=1.2.3 sh
+curl -fsSL https://packages.example.com/releases/<app_name>-install.sh | sh
+curl -fsSL https://packages.example.com/releases/<app_name>-install.sh | MYAPP_VERSION=1.2.3 sh
 ```
 
-It uses the APT repo, then the RPM repo (dnf, yum, or zypper), then
-`tar.<arch>`. Tarballs install to `/usr/local`, or `~/.local` without root.
-Commands run as root are printed first.
+It uses the APT repo, then the RPM repo (dnf, yum, or zypper), then the Alpine
+repo, then the archive. Archives install to `/usr/local`, or `~/.local`
+without root. Commands run as root are printed first.
 
 ## CI
 
@@ -130,8 +143,8 @@ It prints the secrets to set.
 yesb runs distro tools in images with no network or credentials. GPG keys
 stay on the host. Each yesb version names its own images by digest.
 
-To use your own image, build it from the same yesb version and set
-`helper_image`:
+To use your own image, build it from the same yesb version and set it in
+`[helper_images]`:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 --push \
@@ -145,7 +158,7 @@ image whose helper code differs from its own.
 
 | Variable | Used by |
 |---|---|
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `direct`, `apt`, `rpm`, `apk` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `bucket`, `apt`, `rpm`, `apk` |
 | `AWS_DEFAULT_REGION` | storage region, default `auto` |
 | `AWS_PROFILE` | instead of the key variables |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (RPMs), `apt`, `rpm` |

@@ -93,7 +93,7 @@ class AppImage:
 @dataclass(frozen=True)
 class Package:
     lint_overrides: tuple[LintOverride, ...]
-    appimage: AppImage
+    appimage: AppImage | None
 
 
 # release.toml relationship keys and the deb control fields or RPM tags they set.
@@ -118,6 +118,40 @@ DEB_SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
 RPM_SCRIPTS = ("pre", "post", "preun", "postun")
 
 
+HISTORY = ("bucket", "github")
+
+
+@dataclass(frozen=True)
+class AptRepository:
+    """[deb.repository]: an APT repository in the bucket below prefix.
+
+    history keeps earlier versions installable: "bucket" keeps their packages
+    beside the latest, "github" redirects to their GitHub release. None lists
+    only the latest version.
+    """
+
+    prefix: str
+    suite: str
+    component: str
+    history: str | None
+
+
+@dataclass(frozen=True)
+class RpmRepository:
+    """[rpm.repository]: an RPM repository in the bucket below prefix; history as for AptRepository."""
+
+    prefix: str
+    history: str | None
+
+
+@dataclass(frozen=True)
+class ApkRepository:
+    """[apk.repository]: an Alpine repository in the bucket below prefix; history "bucket" or None."""
+
+    prefix: str
+    history: str | None
+
+
 @dataclass(frozen=True)
 class Deb:
     package_name: str
@@ -125,7 +159,7 @@ class Deb:
     scripts: Mapping[str, Path]
     section: str
     priority: str
-    helper_image: str
+    repository: AptRepository | None
 
 
 @dataclass(frozen=True)
@@ -134,7 +168,7 @@ class Rpm:
     release: str
     relations: Mapping[str, tuple[str, ...]]
     scripts: Mapping[str, Path]
-    helper_image: str
+    repository: RpmRepository | None
 
 
 @dataclass(frozen=True)
@@ -145,10 +179,23 @@ class Apk:
     release: str
     stage: str | None
     depends: tuple[str, ...]
+    repository: ApkRepository | None
+
+
+@dataclass(frozen=True)
+class HelperImages:
+    """[helper_images]: the images distro tools run in. None where this yesb names none."""
+
+    apt: str | None
+    rpm: str | None
+    aur: str | None
 
 
 PACKAGE_FORMATS = ("deb", "rpm", "apk")
-BUILT_FORMATS = (*PACKAGE_FORMATS, "tar", "appimage")
+# release.toml sections that build one file per platform, and the format each builds.
+PLATFORM_SECTIONS = {"deb": "deb", "rpm": "rpm", "apk": "apk", "archive": "tar", "appimage": "appimage"}
+BUILT_FORMATS = tuple(PLATFORM_SECTIONS.values())
+INSTALL_SCRIPT = "install_script"
 
 
 @dataclass(frozen=True)
@@ -163,13 +210,29 @@ class Artifact:
 
 
 @dataclass(frozen=True)
-class Direct:
+class Bucket:
+    """[bucket]: object storage served at url. artifacts go below prefix; repositories sit beside them.
+
+    origin and label name the repositories, which several projects may share.
+    """
+
+    url: str
+    origin: str
+    label: str
+    prefix: str
     artifacts: tuple[str, ...]
+
+    name = "bucket"
+
+    def download_url(self, version, file):
+        return f"{self.url.rstrip('/')}/{self.prefix}/{file}"
 
 
 @dataclass(frozen=True)
 class GitHub:
     """[github]: one GitHub release per version, tagged tag, holding artifacts."""
+
+    name = "github"
 
     repository: str
     tag_template: str
@@ -184,62 +247,10 @@ class GitHub:
 
 
 @dataclass(frozen=True)
-class Downloads:
-    """Where recipes download release files from."""
+class InstallScript:
+    """[install_script]: the curl | sh installer. download_from, bucket or github, serves the archive fallback."""
 
-    host: str
-    base_url: str
-    published: frozenset[str]
-
-    def url(self, artifact):
-        return f"{self.base_url}/{artifact.file}"
-
-
-HISTORY = ("direct", "github")
-
-
-@dataclass(frozen=True)
-class AptHosting:
-    """[hosting.apt]: publish an APT repository below prefix.
-
-    history keeps earlier versions installable: "direct" keeps their packages
-    in storage, "github" points at the GitHub release. None lists only the
-    current version.
-    """
-
-    prefix: str
-    suite: str
-    component: str
-    history: str | None
-
-
-@dataclass(frozen=True)
-class RpmHosting:
-    """[hosting.rpm]: publish an RPM repository below prefix; history as for AptHosting."""
-
-    prefix: str
-    history: str | None
-
-
-@dataclass(frozen=True)
-class ApkHosting:
-    """[hosting.apk]: publish an Alpine repository below prefix; history "direct" or None."""
-
-    prefix: str
-    history: str | None
-
-
-@dataclass(frozen=True)
-class Hosting:
-    """origin and label name the repositories, which several projects may share."""
-
-    public_base_url: str | None
-    origin: str
-    label: str
-    release_prefix: str
-    apt: AptHosting | None
-    rpm: RpmHosting | None
-    apk: ApkHosting | None
+    download_from: str | None
 
 
 _RELATION_OPERATORS = {"provides": "=", "conflicts": "(?:>=|<=|=|>|<)"}
@@ -255,6 +266,7 @@ class AurPackage:
     depends: tuple[str, ...]
     provides: tuple[str, ...] | None
     conflicts: tuple[str, ...] | None
+    download_from: str | None = None
 
 
 AUR_KINDS = ("source", "git", "bin")
@@ -264,7 +276,6 @@ AUR_KINDS = ("source", "git", "bin")
 class Aur:
     """canonical is the package name that -git and -bin stand in for."""
 
-    srcinfo_helper_image: str
     maintainer: str | None
     canonical: str
     packages: tuple[AurPackage, ...]
@@ -327,6 +338,7 @@ class HomebrewArchive:
 @dataclass(frozen=True)
 class Homebrew:
     tap: str
+    download_from: str
     formula: str
     remote: str
     branch: str
@@ -346,7 +358,7 @@ class Docker:
     args: Mapping[str, str]
 
 
-AUR_ARCHIVES = tuple(f"tar.{arch.deb}" for arch in Arch)
+AUR_ARCHIVES = tuple(f"archive.{arch.deb}" for arch in Arch)
 
 
 @dataclass(frozen=True)
@@ -359,33 +371,35 @@ class Config:
     rpm: Rpm | None
     apk: Apk | None
     artifacts: Mapping[str, Artifact]
-    direct: Direct | None
+    bucket: Bucket | None
     github: GitHub | None
-    downloads: Downloads | None
-    hosting: Hosting
+    helper_images: HelperImages
     aur: Aur | None
     homebrew: Homebrew | None
     docker: Docker | None
-    install: bool
+    install_script: InstallScript | None
 
-    def referenced(self):
-        """IDs some destination or recipe uses."""
-        ids = set(self.direct.artifacts if self.direct else ())
-        ids.update(self.github.artifacts if self.github else ())
-        if self.aur and self.aur.package("bin"):
-            ids.update(AUR_ARCHIVES)
-        if self.homebrew:
-            ids.update(archive.artifact.id for archive in self.homebrew.archives)
-        return ids
+    def repositories(self):
+        """(target name, package section, repository) for each configured repository."""
+        sections = (("apt", self.deb), ("rpm", self.rpm), ("apk", self.apk))
+        return [(name, section, section.repository) for name, section in sections if section and section.repository]
+
+    @property
+    def origin(self):
+        """The repository and signing key name: [bucket] origin, else the project ID."""
+        return self.bucket.origin if self.bucket else self.project.id
+
+    def store(self, name):
+        """[bucket] or [github], by the name a from or history value uses."""
+        return {"bucket": self.bucket, "github": self.github}[name]
+
+    def download_url(self, store, artifact):
+        """Where users download artifact from the store a from value names."""
+        return self.store(store).download_url(self.project.version, artifact.file)
 
     def built(self):
-        """Packages `yesb build` produces: every deb, rpm, and apk, plus used archives and AppImages."""
-        referenced = self.referenced()
-        return [
-            artifact
-            for artifact in self.artifacts.values()
-            if artifact.format in PACKAGE_FORMATS or (artifact.format and artifact.id in referenced)
-        ]
+        """Files `yesb build` packages: one per declared format and platform."""
+        return [artifact for artifact in self.artifacts.values() if artifact.format in BUILT_FORMATS]
 
     def output_paths(self, ids):
         """Paths of artifacts in the build output; fail when any is missing."""

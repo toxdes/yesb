@@ -94,7 +94,7 @@ def location(url):
 def check_redirect(context, plan, path, file):
     """Block unless public_base_url/path/<tag>/<file> redirects to the GitHub release download."""
     config = context.config
-    base = f"{config.hosting.public_base_url.rstrip('/')}/{path}/"
+    base = f"{config.bucket.url.rstrip('/')}/{path}/"
     target = f"https://github.com/{config.github.repository}/releases/download/"
     probe = f"{base}{config.github.tag}/{file}"
     if location(probe) != f"{target}{config.github.tag}/{file}":
