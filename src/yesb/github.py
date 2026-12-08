@@ -44,7 +44,6 @@ class GitHub:
         if body is not None:
             data = json.dumps(body).encode()
         headers = {
-            "Authorization": f"Bearer {self.token}",
             "Accept": accept or "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
@@ -53,6 +52,8 @@ class GitHub:
         if length is not None:
             headers["Content-Length"] = str(length)
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
+        # asset downloads redirect to another host, which must not receive the token
+        request.add_unredirected_header("Authorization", f"Bearer {self.token}")
         try:
             with urllib.request.urlopen(request, timeout=300) as response:
                 return response.read()
