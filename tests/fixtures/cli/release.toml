@@ -1,0 +1,42 @@
+yesb = "0.2.0"
+
+[project]
+id = "greet"
+version_file = "VERSION"
+description = "Greeting command"
+long_description = """
+Greet prints a greeting for a name, or for the world.
+Greet-shout prints the same greeting in capitals."""
+maintainer = "Yesb Fixtures <fixtures@example.com>"
+homepage = "https://example.com/greet"
+license = "MIT"
+license_file = "LICENSE"
+
+[build]
+platforms = ["linux/amd64"]
+
+[[lint.overrides]]
+tool = "lintian"
+tag = "shared-library-lacks-prerequisites"
+reason = "lintian reads the static-pie greet binary as a shared library"
+
+[[lint.overrides]]
+tool = "rpmlint"
+tag = "statically-linked-binary"
+reason = "greet is linked statically so one binary runs on every distribution"
+
+[deb]
+
+[rpm]
+
+[archive]
+
+[bucket]
+url = "https://packages.example.com"
+artifacts = ["archive"]
+
+[helper_images]
+aur = "yesb-fixture/aur-helper@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[aur.git]
+recipe = "packaging/PKGBUILD"

@@ -1,0 +1,183 @@
+"""Publish AUR packages: binary, stable source, and development (-git). Uploads nothing."""
+
+import re
+import shlex
+
+from yesb.checksum import compute_hashes
+from yesb.config import Arch
+from yesb.config.model import pacman_version, AUR_ARCHIVES
+from yesb.helpers.container import run_isolated
+from yesb.plan import Change, GitPush, Plan
+from yesb.process import check_tools, run
+
+BIN_PKGBUILD_TEMPLATE = """\
+# Maintainer: {maintainer}
+pkgname={package_name}
+pkgver={version}
+pkgrel=1
+pkgdesc="{description}"
+arch=('x86_64' 'aarch64')
+url="{url}"
+license=('{license}')
+depends=({depends})
+provides=({provides})
+conflicts=({conflicts})
+
+source_x86_64=("{project_id}-${{pkgver}}.tar.gz::{url_amd64}")
+sha256sums_x86_64=('{sha256_amd64}')
+
+source_aarch64=("{project_id}-${{pkgver}}.tar.gz::{url_arm64}")
+sha256sums_aarch64=('{sha256_arm64}')
+
+package() {{
+  bsdtar -xf "${{srcdir}}/{project_id}-${{pkgver}}.tar.gz" -C "${{pkgdir}}"
+}}
+"""
+
+
+def generate_srcinfo(repo, helper_image=None):
+    """Generate AUR metadata in its pinned Arch helper."""
+    if helper_image is None:
+        raise RuntimeError("helper_images.aur: required")
+    result = run_isolated(
+        helper_image,
+        ["sh", "-c", "cp -- /input/PKGBUILD /work/PKGBUILD && makepkg --printsrcinfo"],
+        {repo: "/input"},
+    )
+    if result.returncode:
+        detail = result.stderr.strip() or "no diagnostic output"
+        raise RuntimeError(f"AUR srcinfo helper failed ({helper_image}): {detail}")
+    if not result.stdout.strip():
+        raise RuntimeError("makepkg produced an empty .SRCINFO")
+    return result.stdout.rstrip("\n") + "\n"
+
+
+def validate_relationships(srcinfo, package_name, required):
+    """Check makepkg's evaluated metadata, including per-package overrides."""
+    base = {key: [] for key in required}
+    packages = {}
+    section = base
+    for line in srcinfo.splitlines():
+        key, separator, value = line.strip().partition("=")
+        if not separator or key.lstrip().startswith("#"):
+            continue
+        key, value = key.strip(), value.strip()
+        if key == "pkgname":
+            section = packages.setdefault(value, {})
+        elif key in required:
+            section.setdefault(key, []).append(value)
+    if package_name not in packages:
+        raise RuntimeError(f"AUR metadata does not declare package {package_name}")
+    for key, expected in required.items():
+        actual = packages[package_name].get(key, base[key])
+        for value in actual:
+            if re.split(r"[<>=]", value, maxsplit=1)[0] == package_name:
+                raise RuntimeError(f"AUR {package_name}: {key} must not name the package itself")
+        missing = set(expected) - set(actual)
+        if missing:
+            raise RuntimeError(
+                f"AUR {package_name}: PKGBUILD is missing {key}: {', '.join(sorted(missing))}; "
+                "update the project-owned PKGBUILD"
+            )
+
+
+def release_archives(config):
+    """Return {CARCH: (url, sha256)} for both architectures the recipe declares."""
+    paths = config.output_paths(AUR_ARCHIVES)
+    return {
+        arch.rpm: (config.download_url(config.aur.package("bin").download_from, config.artifacts[artifact_id]), compute_hashes(path)[2])
+        for arch, artifact_id, path in zip(Arch, AUR_ARCHIVES, paths, strict=True)
+    }
+
+
+HOST = "aur.archlinux.org"
+
+
+def recipe(config, package):
+    """Render a project-owned PKGBUILD with this release's static pkgver."""
+    template = package.recipe
+    pkgbuild = template.read_text()
+    if package.kind == "source" and re.search(r"^\s*(?:function\s+)?pkgver\s*(?:\(\s*\))?\s*\{", pkgbuild, re.MULTILINE):
+        raise RuntimeError(f"{template}: stable source recipes must not define pkgver()")
+    pkgbuild, replacements = re.subn(
+        r"^\s*pkgver\s*=.*$", f"pkgver={pacman_version(config.project.version)}", pkgbuild, count=1, flags=re.MULTILINE
+    )
+    pkgbuild = re.sub(r"^\s*_version\s*=.*$", f"_version={config.project.version}", pkgbuild, count=1, flags=re.MULTILINE)
+    if replacements != 1:
+        raise RuntimeError(f"{template} must contain one static pkgver assignment")
+    return pkgbuild
+
+
+def binary_recipe(config, archives, maintainer):
+    aur, project = config.aur, config.project
+    package = aur.package("bin")
+    relationships = aur.relationships(pacman_version(project.version), package)
+    arrays = {key: " ".join(shlex.quote(value) for value in values) for key, values in relationships.items()}
+    if package.provides is None and package.name != aur.canonical:
+        arrays["provides"] = f'"{aur.canonical}=${{pkgver}}"'
+    return BIN_PKGBUILD_TEMPLATE.format(
+        maintainer=maintainer,
+        package_name=package.name,
+        version=pacman_version(project.version),
+        description=project.description or project.name,
+        url=project.homepage or project.repository or "",
+        license=project.license or "custom",
+        project_id=project.id,
+        depends=" ".join(f"'{dependency}'" for dependency in package.depends),
+        **arrays,
+        url_amd64=archives["x86_64"][0],
+        url_arm64=archives["aarch64"][0],
+        sha256_amd64=archives["x86_64"][1],
+        sha256_arm64=archives["aarch64"][1],
+    )
+
+
+def package_update(context, package, pkgbuild):
+    """Plan one AUR repository update: clone it, render .SRCINFO, compare."""
+    config, aur = context.config, context.config.aur
+    package_name = package.name
+    version = pacman_version(config.project.version)
+    checkout = context.workdir / package_name
+    run(["git", "clone", "--quiet", "--", f"aur@{HOST}:{package_name}.git", str(checkout)])
+    staged = context.workdir / f"{package_name}.staged"
+    staged.mkdir()
+    pkgbuild = pkgbuild.rstrip("\n") + "\n"
+    (staged / "PKGBUILD").write_text(pkgbuild)
+    srcinfo = generate_srcinfo(staged, config.helper_images.aur)
+    validate_relationships(srcinfo, package_name, aur.relationships(version, package))
+
+    files = {"PKGBUILD": pkgbuild, ".SRCINFO": srcinfo}
+    current = {name: (checkout / name).read_text() if (checkout / name).exists() else None for name in files}
+    if all(content is None for content in current.values()):
+        change, label = Change.ADD, f"{package_name} {version}"
+    else:
+        same = all((current[name] or "").rstrip() == content.rstrip() for name, content in files.items())
+        change = Change.KEEP if same else Change.CHANGE
+        old = re.search(r"^\s*pkgver = (\S+)", current[".SRCINFO"] or "", re.MULTILINE)
+        label = f"{package_name} {old.group(1) if old else '(none)'} -> {version}"
+    return GitPush(label, checkout, "master", files, f"Release {version}", change, author=aur.maintainer)
+
+
+def lock_key(config):
+    return None
+
+
+def plan(context):
+    config, aur = context.config, context.config.aur
+    if aur is None:
+        raise RuntimeError("aur: add an [aur] section")
+    maintainer = aur.maintainer
+    if not maintainer:
+        raise RuntimeError("aur.maintainer: required (defaults to project.maintainer)")
+    check_tools("git", "ssh", "docker")
+    result = Plan("aur")
+    result.actions += [package_update(context, package, pkgbuild) for package, pkgbuild in recipes(config, maintainer)]
+    return result
+
+
+def recipes(config, maintainer):
+    """Return (package, PKGBUILD) for every configured AUR package."""
+    return [
+        (package, binary_recipe(config, release_archives(config), maintainer) if package.kind == "bin" else recipe(config, package))
+        for package in config.aur.packages
+    ]

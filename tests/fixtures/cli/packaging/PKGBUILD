@@ -1,0 +1,31 @@
+# Maintainer: Yesb Fixtures <fixtures@example.com>
+pkgname=greet-git
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Greeting command"
+arch=('x86_64' 'aarch64')
+url="https://example.com/greet"
+license=('MIT')
+depends=('glibc')
+makedepends=('git' 'gcc')
+provides=("greet=${pkgver}")
+conflicts=('greet')
+source=("git+https://example.com/greet.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd greet
+  git describe --tags | sed 's/^v//; s/-/.r/; s/-/./'
+}
+
+build() {
+  cd greet
+  gcc -O2 -o greet src/greet.c
+}
+
+package() {
+  cd greet
+  install -Dm755 greet "${pkgdir}/usr/bin/greet"
+  install -Dm755 src/greet-shout "${pkgdir}/usr/bin/greet-shout"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

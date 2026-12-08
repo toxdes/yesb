@@ -1,0 +1,2 @@
+#!/bin/sh
+exec greet "$@" | tr a-z A-Z
