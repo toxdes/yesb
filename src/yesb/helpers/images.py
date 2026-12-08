@@ -8,7 +8,11 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 ENTRY_POINTS = ("yesb.helpers.runner", "yesb.helpers.rpm_sign_adapter", "yesb.package")
 
 # Filled when the images are pushed for a release. None means the key is required.
-DEFAULT_IMAGES = {"deb": None, "rpm": None, "aur": None}
+DEFAULT_IMAGES = {
+    "deb": "docker.io/toxdes/yesb-apt-helper@sha256:75ddfee145d45b4c12a7b616d7428d094dc53846462211973afa1d7570c87137",
+    "rpm": "docker.io/toxdes/yesb-rpm-helper@sha256:a24ed6fec68b7e7cbf376e290afb7264463817eed1b945379f57431169e8864d",
+    "aur": "docker.io/toxdes/yesb-aur-helper@sha256:8622342d22190d8ba52f9a2b977fc875c7ab92e806901d0e729af912ba2140fb",
+}
 # code_hash() of the code the default deb and rpm images run.
 DEFAULT_CODE = "4beea0dcfe2f7cacdc770e279e60525ad4aaabdd80a93ad4f0babf635ff872ab"
 
