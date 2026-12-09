@@ -146,7 +146,7 @@ def plan(context):
     return result
 
 
-def serve_repository(config, workdir):
+def serve_repository(config, workdir, port=None):
     """Serve this release alone for local install tests."""
     if not (config.apk and config.apk.repository):
         raise RuntimeError("apk.repository: required for an Alpine repository")
@@ -167,4 +167,5 @@ def serve_repository(config, workdir):
             *(line.format(port=port) for line in trust),
             f"apk add{allow} --repository http://localhost:{port}/{prefix} {package_name}",
         ],
+        port,
     )

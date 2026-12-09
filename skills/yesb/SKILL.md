@@ -168,8 +168,16 @@ without their approval.
    [yesb's CHANGELOG](https://github.com/toxdes/yesb/blob/main/CHANGELOG.md)
    lists every change.
 4. Replace the packaging stage with a last stage that copies each installed
-   file to its path.
-5. Replace scripts: `build_all.py` is `yesb build`, `release_<target>.py` is
+   file to its path. Set file modes in an earlier stage with `install -Dm`.
+   `COPY --chmod` also sets the mode of the directories it creates.
+5. Give each non-Linux `[artifacts.<name>]` a `source`, or copy its file into
+   `dist/` after `yesb build`. The build replaces `dist/`.
+6. Replace scripts: `build_all.py` is `yesb build`, `release_<target>.py` is
    `yesb publish <target>`, `--dry-run` is `yesb plan`, `--serve` is
-   `yesb serve apt`. Drop `cf_purge_cache.py`.
-6. Rebuild and compare with step 1.
+   `yesb serve apt`. Drop `cf_purge_cache.py`. Update docs, Makefiles, and
+   links that name the old scripts or file names.
+7. Run `yesb lint` and fix each finding. Common ones: set
+   `[project] long_description` (lines under 80 characters) and
+   `license_file`, add the libc package to `[deb].depends`, and drop library
+   entries from `[rpm].requires`.
+8. Rebuild and compare with step 1.

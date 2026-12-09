@@ -1,16 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `yesb serve --port`. Without it, `serve` takes the first free port from 8080.
+
+### Fixed
+
+- `plan` and `publish` of an RPM repository crashed with `'frozenset' object has no attribute 'add'`.
+- `yesb serve` listens on localhost only.
+
 ## 0.2.0
 
 ### Breaking
 
 - yesb is a PyPI package: `uvx yesb@<version>`. Submodule scripts are removed.
 - `release.toml` starts with `yesb = "<version>"`. Unknown keys are errors.
-- yesb builds the deb, RPM, and tar from the files in the Dockerfile's last stage. Replace the packaging stage with a last stage that copies the binary to `/usr/bin/<binary>` and each `[[package.assets]]` `source` to its `dest`. Use `COPY --chmod` for `mode`. Then delete `[package].binary` and `[[package.assets]]`. An asset limited by `formats` now ships in every format, except that debs leave out `/usr/share/licenses`.
+- yesb builds the deb, RPM, and tar from the files in the Dockerfile's last stage. Replace the packaging stage with a last stage that copies the binary to `/usr/bin/<binary>` and each `[[package.assets]]` `source` to its `dest`. For `mode`, set modes in an earlier stage with `install -Dm644 <source> /out/<dest>`, then `COPY --from=<stage> /out/ /`. Avoid `COPY --chmod`: it also gives the directories it creates the file's mode, and the build fails with `permission denied`. Then delete `[package].binary` and `[[package.assets]]`. An asset limited by `formats` now ships in every format, except that debs leave out `/usr/share/licenses`. Where formats put one file at different paths, keep one path.
 - AppImages build from a Dockerfile stage named `appimage` that runs `python3 /yesb/appimage.py`. `[appimage]` takes installed paths, plus `binary`. `INCLUDE_APPIMAGE` is no longer passed.
 - `--dry-run` is `yesb plan`. `yesb publish` needs targets or `--all`.
 - `release.toml` reads in three blocks: what yesb builds, where files are published, and where users install from. Every name a value uses is a section in the same file. An unknown name is an error that lists the names the file defines.
 - `[[release.artifacts]]` is `[artifacts.<name>]`. Built files are named by their section: `deb`, `rpm`, `apk`, `archive`, and `appimage`. List names in `[bucket] artifacts` or `[github] artifacts` to publish them.
+- `yesb build` builds only those formats and replaces `dist/`. Give each other `[artifacts.<name>]`, such as a macOS or Windows build, a `source`, or put its file in `dist/` after `yesb build`.
 - `[hosting]` is `[bucket]`. `public_base_url` is `url`, and `release_prefix` is `prefix`.
 - `[hosting.apt]` is `[deb.repository]`, and `[hosting.rpm]` is `[rpm.repository]`. Each needs `from = "bucket"` and turns on its target. `apt_prefix` and `rpm_prefix` are `prefix` in the repository.
 - `[aur.bin]` and `[homebrew]` need `from = "bucket"` or `from = "github"`, where they download archives. `[[homebrew.archives]]` is `[homebrew.archives]`, and its `url` is removed.

@@ -17,7 +17,7 @@ from yesb.publish import apt, github, repository, rpm
 from yesb.publish import bucket as bucket_target
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
-from yesb.publish.repository import release_marker_key, release_state
+from yesb.publish.repository import bind, release_marker_key, release_state
 from yesb.repo.apt import merge_packages
 
 
@@ -566,6 +566,19 @@ class SharedRepositoryTests(unittest.TestCase):
             "gpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://packages.example.com/rpm/pubkey.asc\n",
         )
         self.assertIn("gpgcheck=0\n", rpm.repo_file(config, signed=False))
+
+
+class ServeTests(unittest.TestCase):
+    def test_takes_the_next_free_port_unless_one_is_named(self):
+        handler = http.server.SimpleHTTPRequestHandler
+        taken = [bind(None, handler)]
+        self.addCleanup(lambda: [server.server_close() for server in taken])
+        taken.append(bind(None, handler))
+
+        self.assertGreater(taken[1].server_port, taken[0].server_port)
+        self.assertEqual(taken[0].server_address[0], "127.0.0.1")
+        with self.assertRaisesRegex(RuntimeError, f"port {taken[0].server_port} is in use; pass another --port"):
+            bind(taken[0].server_port, handler)
 
 
 if __name__ == "__main__":

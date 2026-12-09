@@ -424,7 +424,7 @@ from = "bucket"                 # required: "bucket" or "github", which publishe
 remote = "git@github.com:<owner>/homebrew-tap.git"  # default for a GitHub tap
 branch = "main"                 # default
 formula = "<app_name>"
-binary = "<app_name>"           # default: project.id; installed into bin
+binary = "<app_name>"           # path in the macOS archive; default: project.id
 
 [[homebrew.assets]]                # macOS only
 source = "share/man/man1/<app_name>.1"  # path in the archive

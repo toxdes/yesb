@@ -13,7 +13,7 @@ from support import MemoryBucket, Project
 
 from yesb.plan import Context
 from yesb.publish import rpm as rpm_publisher
-from yesb.publish.rpm import load_existing_metadata
+from yesb.publish.rpm import find_rpms, load_existing_metadata
 from yesb.repo.rpm import COMMON, RPMMD, build_repo, metadata_records, retained_rpm_paths, validate_package_locations
 
 
@@ -204,6 +204,33 @@ class RpmSigningTests(unittest.TestCase):
 
         self.assertEqual(plan.blockers, [f"{name}: not signed by GPG_KEY_ID; run yesb build with it set"])
         self.assertEqual(plan.actions, [])
+
+
+
+def staged_repository(config, repo, existing_package_keys, existing_metadata, history=()):
+    """The rpm helper's result: a staged tree and its manifest, a frozenset as validate_output returns."""
+    files = {"rpm/repodata/repomd.xml": "repomd", **{f"rpm/{path.name}": "rpm" for path in find_rpms(config)}}
+    for key, content in files.items():
+        (repo / key).parent.mkdir(parents=True, exist_ok=True)
+        (repo / key).write_text(content)
+    return frozenset(files)
+
+
+class RpmPlanTests(unittest.TestCase):
+    def test_uploads_the_helper_tree_and_the_repo_file(self):
+        project = Project(self, RPM_PROJECT)
+        config = project.config()
+        (project.root / "dist").mkdir()
+        (project.root / "dist" / config.artifacts["rpm.amd64"].file).write_bytes(b"rpm")
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+
+        with patch.dict(os.environ, {"GPG_KEY_ID": ""}), patch.object(rpm_publisher, "stage", staged_repository):
+            plan = rpm_publisher.plan(Context(config, workdir.name, allow_unsigned=True, bucket=MemoryBucket()))
+
+        keys = {action.key for action in plan.actions}
+        self.assertEqual(plan.blockers, [])
+        self.assertLessEqual({"rpm/repodata/repomd.xml", "rpm/example.repo"}, keys)
 
 
 if __name__ == "__main__":

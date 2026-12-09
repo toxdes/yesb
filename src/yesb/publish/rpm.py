@@ -182,7 +182,7 @@ def plan(context):
     )
     history = history_locations(context, existing_metadata, existing) if history_mode else []
     repo = context.workdir / "repo"
-    manifest = stage(config, repo, existing_package_keys, existing_metadata, history)
+    manifest = set(stage(config, repo, existing_package_keys, existing_metadata, history))
     if gpg_key:
         repomd = confined_path(repo, f"{prefix}/repodata/repomd.xml")
         sign_repomd(repomd, gpg_key, os.environ.get("GPG_PASSPHRASE"))
@@ -207,7 +207,7 @@ def plan(context):
     return result
 
 
-def serve_repository(config, workdir):
+def serve_repository(config, workdir, port=None):
     """Serve this release alone for local install tests."""
     if not (config.rpm and config.rpm.repository):
         raise RuntimeError("rpm.repository: required for an RPM repository")
@@ -226,4 +226,5 @@ def serve_repository(config, workdir):
             "EOF",
             f"dnf install {package_name}",
         ],
+        port,
     )

@@ -1,5 +1,6 @@
 """Steps shared by the APT and RPM repository publishers."""
 
+import functools
 import http.server
 import os
 import urllib.error
@@ -101,13 +102,23 @@ def check_redirect(context, plan, path, file):
         plan.blockers.append(f"history = github needs a redirect from {base}* to {target}* (checked {probe})")
 
 
-def serve(directory, instructions, port=8080):
-    """Serve a staged repository until interrupted."""
-    os.chdir(directory)
-    print(f"serving http://0.0.0.0:{port}/ until Ctrl+C; test with:")
+def bind(port, handler):
+    """An HTTP server on localhost: port, or the first free port from 8080 when port is None."""
+    for candidate in [port] if port is not None else range(8080, 8180):
+        try:
+            return http.server.HTTPServer(("127.0.0.1", candidate), handler)
+        except OSError:
+            continue
+    raise RuntimeError(f"port {port} is in use; pass another --port" if port else "no free port in 8080-8179; pass --port")
+
+
+def serve(directory, instructions, port=None):
+    """Serve a staged repository on localhost until interrupted."""
+    server = bind(port, functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory)))
+    port = server.server_port
+    print(f"serving http://localhost:{port}/ until Ctrl+C; test with:")
     for line in instructions(port):
         print(f"  {line}")
-    server = http.server.HTTPServer(("0.0.0.0", port), http.server.SimpleHTTPRequestHandler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

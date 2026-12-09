@@ -210,7 +210,7 @@ def plan(context):
     return result
 
 
-def serve_repository(config, workdir):
+def serve_repository(config, workdir, port=None):
     """Serve this release alone, unsigned, for local install tests."""
     layout = Layout(config)
     stage(config, workdir / "repo", {})
@@ -223,4 +223,5 @@ def serve_repository(config, workdir):
             f"  > /etc/apt/sources.list.d/{layout.package_name}.list",
             f"apt update && apt install {layout.package_name}",
         ],
+        port,
     )

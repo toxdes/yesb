@@ -131,7 +131,7 @@ def _show_config(args):
 def _serve(args):
     module = {"apt": apt, "rpm": rpm, "apk": apk}[args.repository]
     with tempfile.TemporaryDirectory(prefix=f"yesb-serve-{args.repository}-") as workdir:
-        module.serve_repository(_config(args), Path(workdir))
+        module.serve_repository(_config(args), Path(workdir), args.port)
 
 
 def parser():
@@ -181,6 +181,7 @@ def parser():
 
     command = commands.add_parser("serve", help="serve a repository locally for install tests")
     command.add_argument("repository", choices=("apt", "rpm", "apk"))
+    command.add_argument("--port", type=int, help="port on localhost (default: first free from 8080)")
     command.set_defaults(handler=_serve)
     return root
 
