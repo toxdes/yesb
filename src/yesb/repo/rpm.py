@@ -42,7 +42,7 @@ def metadata_records(repomd):
     return records
 
 
-def retained_rpm_paths(prefix, keys, package_name):
+def retained_rpm_paths(prefix, keys, package_names):
     retained = []
     for key in keys:
         relative = key.removeprefix(prefix.rstrip("/") + "/")
@@ -52,7 +52,7 @@ def retained_rpm_paths(prefix, keys, package_name):
             or "\n" in relative or "\r" in relative or "\\" in relative
         ):
             raise RuntimeError(f"Unsafe RPM object key: {key}")
-        if rpm_package_name(relative) != package_name:
+        if rpm_package_name(relative) not in package_names:
             retained.append(relative)
     return retained
 
@@ -109,7 +109,7 @@ def history_paths(paths):
     return list(paths)
 
 
-def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, existing_package_keys=(), history=()):
+def build_repo(root_dir, rpms, prefix, package_names, *, existing_metadata=None, existing_package_keys=(), history=()):
     rpm_dir = root_dir / prefix
     rpm_dir.mkdir(parents=True, exist_ok=True)
 
@@ -117,7 +117,7 @@ def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, 
         if (
             path.is_file()
             and path.suffix == ".rpm"
-            and rpm_package_name(path.name) == package_name
+            and rpm_package_name(path.name) in package_names
         ):
             path.unlink()
 
@@ -127,7 +127,7 @@ def build_repo(root_dir, rpms, prefix, package_name, *, existing_metadata=None, 
         shutil.copy2(rpm, destination)
         current_rpms.append(destination)
 
-    expected = retained_rpm_paths(prefix, existing_package_keys, package_name) + history_paths(history)
+    expected = retained_rpm_paths(prefix, existing_package_keys, package_names) + history_paths(history)
     expected.extend(rpm.name for rpm in rpms)
     command = ["createrepo_c", "--general-compress-type", "gz", "--error-exit-val"]
     with tempfile.TemporaryDirectory(prefix="yesb-rpm-index-") as directory:

@@ -61,22 +61,25 @@ Pick the task:
    Key reference: [release-toml.md](references/release-toml.md).
 
 4. Fill in what init doesn't ask:
-   - Copy each installed file into the Dockerfile's last stage at its
-     installed path:
+   - Copy each installed file into the package's `stage` at its installed
+     path:
 
      ```dockerfile
-     FROM scratch
+     FROM scratch AS <app_name>
      COPY --from=build /app/<app_name> /usr/bin/<app_name>
      COPY packaging/<app_name>.1 /usr/share/man/man1/
      ```
 
-   - `[deb].depends`: the Debian package of each `NEEDED` library. RPMs find
-     libraries themselves. A static binary needs none.
-   - `[apk]` only for static or musl binaries. For glibc binaries, add a musl
-     build stage and set `[apk] stage`.
-   - AUR `<app_name>` and `<app_name>-git` recipes are the project's own PKGBUILDs:
-     `[aur.source] recipe` and `[aur.git] recipe`. `[aur.bin]` generates
-     `<app_name>-bin`.
+   - `[packages.<app_name>.deb] depends`: the Debian package of each `NEEDED`
+     library. RPMs find libraries themselves. A static binary needs none.
+   - `[packages.<app_name>.apk]` only for static or musl binaries. For glibc
+     binaries, add a musl build stage and set its `stage`.
+   - AUR `<app_name>` and `<app_name>-git` recipes are the project's own
+     PKGBUILDs: `[packages.<app_name>.aur.source] recipe` and
+     `[packages.<app_name>.aur.git] recipe`. `[packages.<app_name>.aur.bin]`
+     generates `<app_name>-bin`.
+   - Another package from the same tree, such as a server: add
+     `[packages.<name>]` with its own `stage`.
    - Homebrew: set `[artifacts.macos] source` to the archive the macOS build
      writes, so `yesb build` copies it.
 
@@ -100,9 +103,18 @@ Pick the task:
    yesb serve apt            # prints the docker commands for an install test
    ```
 
+   `serve` reads the repository when it starts. Restart it after a publish.
+   With `GPG_KEY_ID` set, it signs the repository, so the install test checks
+   signatures.
+
+   ```sh
+   ```
+
 7. With GitHub, run `yesb ci init`. It writes a workflow and lists the
    secrets to set: `gh secret set NAME < FILE`. The workflow runs on pushed
    tags when `[github]` exists, and from `gh workflow run release.yml`.
+   If files without a `source` are made after `yesb build`, add that step
+   to the workflow between `build` and `lint`.
 8. Show the diff and commit with the user's approval. Then make the first
    release.
 
@@ -163,21 +175,40 @@ without their approval.
 ## Migrate from the submodule
 
 1. Record the old build's file list and package contents.
-2. `git rm yesb`, then add `yesb = "<version>"` to `release.toml`.
+2. `git rm yesb`, then add `yesb = "<version>"` to `release.toml`. If yesb
+   was the only submodule, also `git rm -f .gitmodules`.
 3. Fix each key `yesb check` reports. The Breaking section of
    [yesb's CHANGELOG](https://github.com/toxdes/yesb/blob/main/CHANGELOG.md)
-   lists every change.
-4. Replace the packaging stage with a last stage that copies each installed
-   file to its path. Set file modes in an earlier stage with `install -Dm`.
-   `COPY --chmod` also sets the mode of the directories it creates.
-5. Give each non-Linux `[artifacts.<name>]` a `source`, or copy its file into
-   `dist/` after `yesb build`. The build replaces `dist/`.
+   lists every change. The submodule also built some things without a
+   table. Compare with step 1 and add a table for each one you still want:
+   `[packages.<name>.aur.bin]` with `from = "bucket"` for the `-bin` AUR
+   package, and `[repositories.rpm]` with `from = "bucket"` for RPMs
+   published without `[hosting.rpm]`. The submodule's repositories kept
+   only the current version of each package, so leave `history` unset to
+   keep that. Set it only to keep old versions installable.
+4. Replace the packaging stage with one `FROM scratch AS <name>` stage per
+   package that copies each installed file to its path. Name it in
+   `[packages.<name>] stage`. A project that kept a second release.toml for
+   another package merges it into one file with two `[packages.<name>]`
+   tables. Rebase the second file's relative paths, such as AUR `recipe`,
+   onto the project root. Set file modes in an earlier stage with
+   `install -Dm`. `COPY --chmod` also sets the mode of the directories it creates. Debs
+   leave out `/usr/share/licenses`, so install extra license files to
+   `/usr/share/doc/<package>/`.
+5. List every file the old setup uploaded in `[bucket] artifacts` or
+   `[github] artifacts`. An empty list uploads nothing. `yesb build`
+   replaces `dist/`. `source` copies a file that exists before the build.
+   Make files that need the build's output, such as a macOS bundle repacked
+   from the archive, after `yesb build`, and copy them into `dist/`. yesb
+   gzips man pages, so Homebrew asset `source` paths to them end in `.gz`.
 6. Replace scripts: `build_all.py` is `yesb build`, `release_<target>.py` is
    `yesb publish <target>`, `--dry-run` is `yesb plan`, `--serve` is
    `yesb serve apt`. Drop `cf_purge_cache.py`. Update docs, Makefiles, and
-   links that name the old scripts or file names.
+   links that name the old scripts or file names. Delete Makefile steps that
+   copied files after the old build.
 7. Run `yesb lint` and fix each finding. Common ones: set
-   `[project] long_description` (lines under 80 characters) and
-   `license_file`, add the libc package to `[deb].depends`, and drop library
-   entries from `[rpm].requires`.
+   `long_description` (lines under 80 characters) and `license_file`, add
+   the libc package to the deb `depends`, and drop library entries from the
+   RPM `requires`. A static binary, or a package with no man page or docs,
+   gets findings to accept in `[[lint.overrides]]` with a reason.
 8. Rebuild and compare with step 1.

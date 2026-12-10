@@ -25,14 +25,14 @@ homepage = "https://example.com"
 [build]
 platforms = ["linux/amd64"]
 
-[apk]
+[packages.example.apk]
 depends = ["so:libc.musl-x86_64.so.1"]
 
 [bucket]
 url = "https://packages.example.com"
 origin = "repo_origin"
 
-[apk.repository]
+[repositories.apk]
 from = "bucket"
 """
 
@@ -64,18 +64,19 @@ class ApkTests(unittest.TestCase):
         (tree / "usr/bin/example").write_bytes(b"#!/bin/sh\necho hi\n")
         (tree / "usr/bin/ex").unlink(missing_ok=True)
         (tree / "usr/bin/ex").symlink_to("example")
-        spec = package_spec(config, {Path("/usr/bin/example")})
         output = project.root / "dist"
         output.mkdir(exist_ok=True)
         signer = apk.signer_from_env(config.origin)
-        for entry in spec["archs"].values():
-            with tempfile.TemporaryDirectory() as workdir:
-                apk.build(spec, entry, tree, Path(workdir), output, signer)
+        for package in config.having("apk"):
+            spec = package_spec(config, package, {Path("/usr/bin/example")})
+            for entry in spec["archs"].values():
+                with tempfile.TemporaryDirectory() as workdir:
+                    apk.build(spec, entry, tree, Path(workdir), output, signer)
         return config, signer
 
     def test_package_is_signed_with_the_data_hash_and_per_file_checksums(self):
         config, signer = self.build(Project(self, APK_PROJECT, version="2.3.4-rc1"))
-        path = config.build.output_dir / config.artifacts["apk.amd64"].file
+        path = config.build.output_dir / config.artifacts["example.apk.amd64"].file
         self.assertEqual(path.name, "example-2.3.4_rc1-r0.x86_64.apk")
         package = path.read_bytes()
 
@@ -103,7 +104,7 @@ class ApkTests(unittest.TestCase):
 
     def test_publishing_keeps_other_projects_and_replaces_this_ones_old_version(self):
         bucket = MemoryBucket()
-        other = APK_PROJECT.replace("[apk]", '[apk]\npackage_name = "other"')
+        other = APK_PROJECT.replace("[packages.example.apk]", '[packages.other]\nstage = "other"\ndescription = "Other"\n\n[packages.other.apk]')
         for toml, version in ((APK_PROJECT, "1.0.0"), (other, "5.0.0"), (APK_PROJECT, "1.1.0")):
             config, signer = self.build(Project(self, toml, version=version))
             context = Context(config, tempfile.mkdtemp(dir=self.tmp), bucket=bucket)
@@ -143,18 +144,18 @@ class ApkTests(unittest.TestCase):
 
     def test_config_rejects_versions_and_history_apk_cannot_use(self):
         cases = [
-            (APK_PROJECT, "1.2.3-dev1", "apk: version '1.2.3-dev1' is '1.2.3_dev1-r0' on Alpine, which apk rejects"),
-            (APK_PROJECT.replace('from = "bucket"', 'from = "github"'), "1.2.3", "apk.repository.from: must be bucket"),
-            (APK_PROJECT + 'history = "github"\n', "1.2.3", "apk.repository.history: must be bucket; github is supported for apt and rpm only"),
+            (APK_PROJECT, "1.2.3-dev1", "packages.example.apk: version '1.2.3-dev1' is '1.2.3_dev1-r0' on Alpine, which apk rejects"),
+            (APK_PROJECT.replace('from = "bucket"', 'from = "github"'), "1.2.3", "repositories.apk.from: must be bucket"),
+            (APK_PROJECT + 'history = "github"\n', "1.2.3", "repositories.apk.history: must be bucket; github is supported for apt and rpm only"),
         ]
         for toml, version, message in cases:
             with self.subTest(message), self.assertRaisesRegex(ConfigError, message.replace("[", r"\[")):
                 Project(self, toml, version=version).config()
 
     def test_install_script_adds_the_repository_and_its_key(self):
-        config = Project(self, APK_PROJECT + "\n[install_script]\n").config()
-        text = install.script(config)
-        self.assertEqual(install.methods(config), ["apk"])
+        config = Project(self, APK_PROJECT + "\n[packages.example.install_script]\n").config()
+        text = install.script(config, config.packages["example"])
+        self.assertEqual(install.methods(config, config.packages["example"]), ["apk"])
         self.assertIn("APK_URL=https://packages.example.com/alpine\n", text)
         self.assertIn("APK_KEY=repo_origin.rsa.pub\n", text)
         function = text[text.index("apk_version() {"):]

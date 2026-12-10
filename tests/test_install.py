@@ -23,33 +23,33 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64"]
 
-[deb]
+[packages.example.deb]
 
-[rpm]
+[packages.example.rpm]
 
-[archive]
+[packages.example.archive]
 
 [bucket]
 url = "https://packages.example.com/"
 origin = "example"
 artifacts = ["archive"]
 
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 
-[rpm.repository]
+[repositories.rpm]
 from = "bucket"
 
-[homebrew]
+[packages.example.homebrew]
 tap = "o/tap"
 from = "bucket"
 formula = "example"
 remote = "git@github.com:o/homebrew-tap.git"
 
-[homebrew.archives]
-macos = "archive.amd64"
+[packages.example.homebrew.archives]
+macos = "example.archive.amd64"
 
-[install_script]
+[packages.example.install_script]
 from = "bucket"
 """
 
@@ -57,14 +57,14 @@ GITHUB = """
 [build]
 platforms = ["linux/amd64"]
 
-[archive]
+[packages.example.archive]
 
 [github]
 repository = "o/example"
 tag = "release-{version}-final"
 artifacts = ["archive"]
 
-[install_script]
+[packages.example.install_script]
 from = "github"
 """
 
@@ -82,7 +82,7 @@ def tarball(files):
 
 class ScriptTests(unittest.TestCase):
     def test_lists_every_method_and_where_it_downloads_from(self):
-        text = install.script(Project(self, REPOS).config())
+        text = install.script(config := Project(self, REPOS).config(), config.packages["example"])
 
         self.assertIn("--method apt|rpm|tar", text)
         self.assertIn("APT_URL=https://packages.example.com/apt\n", text)
@@ -93,7 +93,7 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("ORIGIN=example\nLABEL=example\n", text)
 
     def test_github_downloads_split_the_tag_around_the_version(self):
-        text = install.script(Project(self, GITHUB).config())
+        text = install.script(config := Project(self, GITHUB).config(), config.packages["example"])
 
         self.assertIn("--method tar]", text)
         self.assertIn("GITHUB_REPOSITORY=o/example\n", text)
@@ -102,7 +102,7 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("TAR_RELEASES=''\n", text)
 
     def test_runs_nothing_until_the_last_line(self):
-        text = install.script(Project(self, REPOS).config())
+        text = install.script(config := Project(self, REPOS).config(), config.packages["example"])
 
         self.assertTrue(text.endswith('\n}\n\nmain "$@"\n'))
         for cut in range(200, len(text) - 1, 200):
@@ -111,8 +111,8 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(result.stdout, "", cut)
 
     def test_needs_a_method(self):
-        with self.assertRaisesRegex(ConfigError, r"install_script: needs a \[<format>.repository\]"):
-            Project(self, "\n[install_script]\n").config()
+        with self.assertRaisesRegex(ConfigError, r"install_script: needs a \[repositories.<target>\]"):
+            Project(self, "\n[packages.example.install_script]\n").config()
 
 
 @unittest.skipUnless(shutil.which("curl"), "needs curl")
@@ -134,9 +134,9 @@ class TarballTests(unittest.TestCase):
 
     def run_script(self, files, *args, env=None):
         url = self.serve(files)
-        config = Project(self, '\n[build]\nplatforms = ["linux/amd64"]\n\n[archive]\n\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n'
-                         '\n[install_script]\nfrom = "bucket"\n').config()
-        script = install.script(config).replace("https://packages.example.com", url)
+        config = Project(self, '\n[build]\nplatforms = ["linux/amd64"]\n\n[packages.example.archive]\n\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n'
+                         '\n[packages.example.install_script]\nfrom = "bucket"\n').config()
+        script = install.script(config, config.packages["example"]).replace("https://packages.example.com", url)
         prefix = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, prefix)
         result = subprocess.run(

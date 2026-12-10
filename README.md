@@ -21,7 +21,6 @@ yesb = "0.2.0"
 
 [project]
 id = "<app_name>"
-description = "A short package description"
 version_file = "VERSION"
 maintainer = "Your Name <you@example.com>"
 license = "MIT"
@@ -31,9 +30,13 @@ platforms = ["linux/amd64", "linux/arm64"]
 
 # What yesb builds
 
-[deb]
+[packages.<app_name>]
+description = "A short package description"
+stage = "<app_name>"
 
-[archive]
+[packages.<app_name>.deb]
+
+[packages.<app_name>.archive]
 
 # Where files are published
 
@@ -44,17 +47,20 @@ artifacts = ["archive"]
 
 # Where users install from
 
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 ```
 
-The Dockerfile's last stage holds the files to install, at their installed
-paths:
+The package's `stage` holds the files to install, at their installed paths:
 
 ```dockerfile
-FROM scratch
+FROM scratch AS <app_name>
 COPY --from=app /app/<app_name> /usr/bin/<app_name>
 ```
+
+A project that ships several packages, such as a tool and its server, adds a
+`[packages.<name>]` table for each. One publish puts them all in each
+repository.
 
 Release:
 
@@ -83,12 +89,12 @@ Every key is in the [`release.toml` reference](skills/yesb/references/release-to
 |---|---|---|
 | `bucket` | `[bucket]` | files and `.sha256` to S3 or R2 |
 | `github` | `[github]` | a release with files and `SHA256SUMS` |
-| `apt` | `[deb.repository]` | a signed APT repository in the bucket |
-| `rpm` | `[rpm.repository]` | a signed RPM repository in the bucket |
-| `apk` | `[apk.repository]` | a signed Alpine repository in the bucket |
+| `apt` | `[repositories.apt]` | a signed APT repository in the bucket |
+| `rpm` | `[repositories.rpm]` | a signed RPM repository in the bucket |
+| `apk` | `[repositories.apk]` | a signed Alpine repository in the bucket |
 | `docker` | `[docker]` | `<image>:<version>` |
-| `aur` | `[aur]` | `<app_name>`, `<app_name>-git`, `<app_name>-bin` recipes |
-| `homebrew` | `[homebrew]` | `Formula/<app_name>.rb` |
+| `aur` | `[packages.<app_name>.aur]` | `<app_name>`, `<app_name>-git`, `<app_name>-bin` recipes |
+| `homebrew` | `[packages.<app_name>.homebrew]` | `Formula/<app_name>.rb` |
 
 Published files never change. To publish again, bump the version.
 
@@ -97,7 +103,7 @@ Published files never change. To publish again, bump the version.
 Repositories list only the current version. To keep older ones:
 
 ```toml
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 history = "github"                     # or "bucket"
 ```
@@ -113,7 +119,7 @@ location /apt/pool/gh/ {
 ## Install script
 
 ```toml
-[install_script]
+[packages.<app_name>.install_script]
 from = "bucket"                        # where the archive fallback downloads
 
 [bucket]
@@ -137,7 +143,8 @@ without root. Commands run as root are printed first.
 yesb ci init                           # writes .github/workflows/release.yml
 ```
 
-It prints the secrets to set.
+It prints the secrets to set. If your release makes files after `yesb build`,
+add that step to the workflow after `build`.
 
 ## Helper images
 

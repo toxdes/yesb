@@ -3,10 +3,6 @@ yesb = "0.2.0"
 [project]
 id = "greet"
 version_file = "VERSION"
-description = "Greeting command"
-long_description = """
-Greet prints a greeting for a name, or for the world.
-Greet-shout prints the same greeting in capitals."""
 maintainer = "Yesb Fixtures <fixtures@example.com>"
 homepage = "https://example.com/greet"
 license = "MIT"
@@ -25,11 +21,18 @@ tool = "rpmlint"
 tag = "statically-linked-binary"
 reason = "greet is linked statically so one binary runs on every distribution"
 
-[deb]
+[packages.greet]
+description = "Greeting command"
+long_description = """
+Greet prints a greeting for a name, or for the world.
+Greet-shout prints the same greeting in capitals."""
+stage = "greet"
 
-[rpm]
+[packages.greet.deb]
 
-[archive]
+[packages.greet.rpm]
+
+[packages.greet.archive]
 
 [bucket]
 url = "https://packages.example.com"
@@ -38,5 +41,5 @@ artifacts = ["archive"]
 [helper_images]
 aur = "yesb-fixture/aur-helper@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
-[aur.git]
+[packages.greet.aur.git]
 recipe = "packaging/PKGBUILD"

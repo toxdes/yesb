@@ -24,7 +24,7 @@ from yesb.helpers.images import code_hash
 from yesb.helpers.protocol import decode_data, encode_data, read_message, write_message
 from yesb.helpers.rpm_integrity import RpmEnvelope, RpmSigningPolicy
 from yesb.paths import confined_path, safe_object_path
-from yesb.repo.apt import merge_packages, parse_packages
+from yesb.repo.apt import merge_packages, parse_packages, pool_path
 from yesb.repo.rpm import RPMMD, history_paths, metadata_records, retained_rpm_paths, validate_package_locations
 
 HELPER_TIMEOUT = 600
@@ -289,11 +289,13 @@ def _run_helper(operation, image, packages, options, *, existing_metadata=None, 
 
 def validate_options(operation, options):
     safe_object_path(options["prefix"])
-    for key in ("package_name", "suite", "component"):
-        if key in options and (not isinstance(options[key], str) or not SAFE_IDENTIFIER.fullmatch(options[key])):
+    names = options.get("package_names")
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+        raise RuntimeError("repository option package_names must be a list of names")
+    for key, value in [*(("package_names", name) for name in names), *((key, options[key]) for key in ("suite", "component") if key in options)]:
+        if not isinstance(value, str) or not SAFE_IDENTIFIER.fullmatch(value):
             raise RuntimeError(f"repository option {key} must be a safe path component")
-        if key in options:
-            safe_object_path(options[key])
+        safe_object_path(value)
     history = options.get("history", {} if operation == "apt" else [])
     if operation == "apt" and not (
         isinstance(history, dict) and all(isinstance(text, str) for text in history.values())
@@ -330,7 +332,7 @@ def validate_apt_metadata(prefix, expected, options):
         current = {}
         for stanza in parse_packages(content).values():
             fields = email.parser.Parser().parsestr(stanza)
-            if fields["Package"] == options["package_name"] and stanza not in archived:
+            if fields["Package"] in options["package_names"] and stanza not in archived:
                 name = fields.get("Filename", "")
                 path = confined_path(prefix, name)
                 if path not in expected or fields.get("Architecture") != arch or name in current:
@@ -341,7 +343,7 @@ def validate_apt_metadata(prefix, expected, options):
         if set(current) != {path.relative_to(prefix).as_posix() for path in expected if path.name.endswith(f"_{arch}.deb")}:
             raise RuntimeError("APT package index is missing selected packages")
         old = options.get("existing_packages", {}).get(arch, "")
-        merged = merge_packages(old, "\n\n".join(current.values()), options["package_name"], history)
+        merged = merge_packages(old, "\n\n".join(current.values()), options["package_names"], history)
         if parse_packages(merged) != parse_packages(content):
             raise RuntimeError("APT helper changed unrelated package records")
         indexes.update({index, index.with_name("Packages.gz")})
@@ -368,7 +370,7 @@ def validate_output(operation, outputs, names, options):
     prefix = confined_path(outputs, options["prefix"])
     if operation == "apt":
         release = prefix / "dists" / options["suite"] / "Release"
-        expected = [prefix / "pool" / options["component"] / options["package_name"][0] / options["package_name"] / name for name in names]
+        expected = [prefix / pool_path(options["component"], name.split("_", 1)[0]) / name for name in names]
     else:
         release = prefix / "repodata/repomd.xml"
         expected = [prefix / name for name in names]
@@ -391,7 +393,7 @@ def validate_output(operation, outputs, names, options):
             if path.name != f"{checksum.text}-{kind}.xml.gz":
                 raise RuntimeError("unexpected RPM metadata filename")
             allowed.add(path)
-        retained = retained_rpm_paths(options["prefix"], options.get("existing_package_keys", ()), options["package_name"])
+        retained = retained_rpm_paths(options["prefix"], options.get("existing_package_keys", ()), options["package_names"])
         validate_package_locations(prefix, [*retained, *history_paths(options.get("history", ())), *names])
     parents = {parent for path in allowed for parent in path.parents if parent.is_relative_to(outputs)}
     for path in outputs.rglob("*"):

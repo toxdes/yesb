@@ -3,6 +3,7 @@
 import hashlib
 import os
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath
 
 from yesb.config.model import package_version, release_version
@@ -14,9 +15,9 @@ from yesb.process import check_tools
 from yesb.publish.repository import (
     archived,
     check_redirect,
-    marker_upload,
+    marker_uploads,
     plan_release,
-    release_marker_key,
+    release_markers,
     PUBLIC_KEYS,
     export_public_keys,
     serve,
@@ -39,7 +40,18 @@ def upload_headers(relative):
 
 
 def find_rpms(config):
-    return config.output_paths(f"rpm.{arch.deb}" for arch in config.build.archs)
+    return config.output_paths(artifact.id for artifact in config.built() if artifact.format == "rpm")
+
+
+def package_names(config):
+    return [package.name for package in config.repository_packages("rpm")]
+
+
+def repository(config):
+    repository = config.repositories.get("rpm")
+    if repository is None:
+        raise RuntimeError("repositories.rpm: required for an RPM repository")
+    return repository
 
 
 def load_existing_metadata(bucket, prefix, destination, existing_package_keys):
@@ -65,6 +77,18 @@ def load_existing_metadata(bucket, prefix, destination, existing_package_keys):
     return destination
 
 
+def stale_metadata(prefix, existing, manifest, previous_repomd):
+    """repodata/ keys that neither the new repomd.xml nor the previous one names.
+
+    The previous set stays for a dnf that read the old repomd.xml before this publish.
+    """
+    keep = set(manifest)
+    if previous_repomd is not None:
+        locations = ET.parse(previous_repomd).getroot().iter(f"{{{RPMMD}}}location")
+        keep |= {f"{prefix}/{location.get('href')}" for location in locations}
+    return sorted(key for key in existing if key.startswith(f"{prefix}/repodata/") and key not in keep)
+
+
 ARCHIVE = "gh"
 
 
@@ -75,12 +99,12 @@ def history_locations(context, existing_metadata, existing):
     createrepo reuses its record without the payload.
     """
     config = context.config
-    prefix, mode = config.rpm.repository.prefix, config.rpm.repository.history
+    prefix, mode = config.repositories["rpm"].prefix, config.repositories["rpm"].history
     if existing_metadata is None:
         return []
     kept = []
     for package in primary_packages(existing_metadata):
-        if package["name"] != config.rpm.package_name or package["version"] == package_version(config.project.version):
+        if package["name"] not in package_names(config) or package["version"] == package_version(config.project.version):
             continue
         href = package["href"]
         if href.startswith(f"{ARCHIVE}/"):
@@ -98,13 +122,13 @@ def history_locations(context, existing_metadata, existing):
 
 def repo_file(config, signed):
     """The .repo file users add with dnf config-manager addrepo --from-repofile=<url>."""
-    url = f"{config.bucket.url.rstrip('/')}/{config.rpm.repository.prefix}"
+    url = f"{config.bucket.url.rstrip('/')}/{config.repositories['rpm'].prefix}"
     check = f"gpgcheck=1\nrepo_gpgcheck=1\ngpgkey={url}/pubkey.asc\n" if signed else "gpgcheck=0\n"
     return f"[{config.bucket.origin}]\nname={config.bucket.label}\nbaseurl={url}\nenabled=1\n{check}"
 
 
 def write_repo_file(config, repo, signed):
-    key = f"{config.rpm.repository.prefix}/{config.bucket.origin}.repo"
+    key = f"{config.repositories['rpm'].prefix}/{config.bucket.origin}.repo"
     (repo / key).write_text(repo_file(config, signed))
     return key
 
@@ -119,10 +143,27 @@ def sign_repomd(repomd, key_id, passphrase=None):
     subprocess.run([*command, "--detach-sign", "--armor", "-o", str(output), str(repomd)], check=True, **options)
 
 
+def unsigned_rpms(paths):
+    """A message for each RPM that GPG_KEY_ID did not sign."""
+    signer, unsigned = signer_from_env(), []
+    for path in paths:
+        try:
+            RpmEnvelope(path).verify_output(path, signer)
+        except RuntimeError:
+            unsigned.append(f"{path.name}: not signed by GPG_KEY_ID; run yesb build with it set")
+    return unsigned
+
+
+def sign_repository(repo, prefix, key_id):
+    """Sign repomd.xml and add the public keys; return the keys of the files added."""
+    repomd = confined_path(repo, f"{prefix}/repodata/repomd.xml")
+    sign_repomd(repomd, key_id, os.environ.get("GPG_PASSPHRASE"))
+    signer_from_env().verify(repomd.with_name("repomd.xml.asc"), repomd)
+    return export_public_keys(key_id, repo, prefix) | {f"{prefix}/repodata/repomd.xml.asc"}
+
+
 def stage(config, repo, existing_package_keys, existing_metadata, history=()):
     """Build the repository in the helper image; return its manifest of keys."""
-    if config.rpm is None:
-        raise RuntimeError("rpm: add an [rpm] section")
     check_tools("docker")
     repo.mkdir()
     return prepare_repository(
@@ -131,8 +172,8 @@ def stage(config, repo, existing_package_keys, existing_metadata, history=()):
         repo,
         find_rpms(config),
         dict(
-            prefix=config.rpm.repository.prefix,
-            package_name=config.rpm.package_name,
+            prefix=repository(config).prefix,
+            package_names=package_names(config),
             existing_package_keys=existing_package_keys,
             history=list(history),
         ),
@@ -142,27 +183,20 @@ def stage(config, repo, existing_package_keys, existing_metadata, history=()):
 
 
 def lock_key(config):
-    return f"{config.rpm.repository.prefix}/.publish.lock"
+    return f"{config.repositories['rpm'].prefix}/.publish.lock"
 
 
 def plan(context):
     config = context.config
-    if config.rpm is None:
-        raise RuntimeError("rpm: add an [rpm] section")
-    prefix, package_name, version = config.rpm.repository.prefix, config.rpm.package_name, config.project.version
+    prefix, names, version = repository(config).prefix, package_names(config), config.project.version
     result = Plan("rpm")
     packages = {f"{prefix}/{path.name}": path for path in find_rpms(config)}
-    marker = release_marker_key(prefix, package_name, version)
+    markers = release_markers(prefix, names, version)
     existing = set(context.bucket.list(prefix))
     gpg_key = signing_key(context, result)
     if gpg_key:
-        signer = signer_from_env()
-        for path in packages.values():
-            try:
-                RpmEnvelope(path).verify_output(path, signer)
-            except RuntimeError:
-                result.blockers.append(f"{path.name}: not signed by GPG_KEY_ID; run yesb build with it set")
-    history_mode = config.rpm.repository.history
+        result.blockers += unsigned_rpms(packages.values())
+    history_mode = config.repositories["rpm"].history
     if history_mode == "github":
         check_redirect(context, result, f"{prefix}/{ARCHIVE}", next(iter(packages.values())).name)
     for key in sorted(existing):
@@ -172,8 +206,8 @@ def plan(context):
                     f"{key} exists, so this repository's [bucket] origin is {PurePosixPath(key).stem!r}, "
                     f"not {config.bucket.origin!r}; projects sharing a repository must use the same origin"
                 )
-    name = f"{package_name} {version}"
-    if result.blockers or not plan_release(context, result, existing, packages, marker, name):
+    name = f"{' '.join(names)} {version}"
+    if result.blockers or not plan_release(context, result, existing, packages, markers, name):
         return result
 
     existing_package_keys = sorted(key for key in existing if key.endswith(".rpm"))
@@ -184,11 +218,7 @@ def plan(context):
     repo = context.workdir / "repo"
     manifest = set(stage(config, repo, existing_package_keys, existing_metadata, history))
     if gpg_key:
-        repomd = confined_path(repo, f"{prefix}/repodata/repomd.xml")
-        sign_repomd(repomd, gpg_key, os.environ.get("GPG_PASSPHRASE"))
-        signer_from_env().verify(repomd.with_name("repomd.xml.asc"), repomd)
-        manifest |= export_public_keys(gpg_key, repo, prefix)
-        manifest.add(f"{prefix}/repodata/repomd.xml.asc")
+        manifest |= sign_repository(repo, prefix, gpg_key)
     if config.bucket.url:
         manifest.add(write_repo_file(config, repo, signed=bool(gpg_key)))
 
@@ -201,30 +231,41 @@ def plan(context):
         immutable=lambda key: key.suffix == ".rpm",
     )
     if history_mode != "bucket":
-        old = (key for key in existing_package_keys if rpm_package_name(key) == package_name)
+        old = (key for key in existing_package_keys if rpm_package_name(key) in names)
         result.actions += [Delete(key) for key in old if key not in packages]
-    result.actions.append(marker_upload(context, marker, name))
+    previous_repomd = existing_metadata and existing_metadata / "repodata/repomd.xml"
+    result.actions += [Delete(key) for key in stale_metadata(prefix, existing, manifest, previous_repomd)]
+    result.actions += marker_uploads(context, markers, name)
     return result
 
 
 def serve_repository(config, workdir, port=None):
-    """Serve this release alone for local install tests."""
-    if not (config.rpm and config.rpm.repository):
-        raise RuntimeError("rpm.repository: required for an RPM repository")
+    """Serve this release alone for local install tests, signed when GPG_KEY_ID is set."""
+    prefix, names = repository(config).prefix, package_names(config)
+    key_id = os.environ.get("GPG_KEY_ID")
+    if key_id:
+        unsigned = unsigned_rpms(find_rpms(config))
+        if unsigned:
+            raise RuntimeError("; ".join(unsigned))
     stage(config, workdir / "repo", [], None)
-    prefix, package_name = config.rpm.repository.prefix, config.rpm.package_name
+    if key_id:
+        sign_repository(workdir / "repo", prefix, key_id)
+
+    def repo_lines(port):
+        url = f"http://localhost:{port}/{prefix}"
+        check = ["gpgcheck=1", "repo_gpgcheck=1", f"gpgkey={url}/pubkey.asc"] if key_id else ["gpgcheck=0"]
+        return [f"[{config.origin}]", f"baseurl={url}", *check, "enabled=1"]
+
     serve(
         workdir / "repo",
         lambda port: [
             "docker run --network=host --rm -it fedora:latest bash",
             "# inside the container:",
-            f"tee /etc/yum.repos.d/{package_name}.repo <<'EOF'",
-            f"[{package_name}]",
-            f"baseurl=http://localhost:{port}/{prefix}",
-            "gpgcheck=0",
-            "enabled=1",
-            "EOF",
-            f"dnf install {package_name}",
+            # printf, not a heredoc: the printed lines are indented, so an EOF line would not end it.
+            "printf '%s\\n' "
+            + " ".join(f"'{line}'" for line in repo_lines(port))
+            + f" > /etc/yum.repos.d/{config.origin}.repo",
+            f"dnf install {' '.join(names)}",
         ],
         port,
     )

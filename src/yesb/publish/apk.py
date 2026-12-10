@@ -10,21 +10,34 @@ from pathlib import PurePosixPath
 from yesb import apk
 from yesb.config.model import apk_version
 from yesb.plan import Delete, Plan, tree_uploads
-from yesb.publish.repository import marker_upload, plan_release, release_marker_key, serve
+from yesb.publish.repository import marker_uploads, plan_release, release_markers, serve
 from yesb.storage import IMMUTABLE
 
 INDEX = "APKINDEX.tar.gz"
 
 
-def package_file(config):
-    return f"{config.apk.package_name}-{apk_version(config.project.version, config.apk.release)}.apk"
+def repository(config):
+    repository = config.repositories.get("apk")
+    if repository is None:
+        raise RuntimeError("repositories.apk: required for an Alpine repository")
+    return repository
+
+
+def package_names(config):
+    return [package.name for package in config.repository_packages("apk")]
 
 
 def find_packages(config):
     """Built packages by repository key."""
-    prefix, file = config.apk.repository.prefix, package_file(config)
-    paths = config.output_paths(f"apk.{arch.deb}" for arch in config.build.archs)
-    return {f"{prefix}/{arch.rpm}/{file}": path for arch, path in zip(config.build.archs, paths)}
+    prefix = repository(config).prefix
+    built = [artifact for artifact in config.built() if artifact.format == "apk"]
+    paths = config.output_paths(artifact.id for artifact in built)
+    return {f"{prefix}/{artifact.arch.rpm}/{package_file(config, artifact.package)}": path for artifact, path in zip(built, paths)}
+
+
+def package_file(config, name):
+    """The repository file name, which apk expects without the arch."""
+    return f"{name}-{apk_version(config.project.version, config.packages[name].apk.release)}.apk"
 
 
 def upload_order(relative):
@@ -41,17 +54,21 @@ def stage(config, repo, packages, indexes, signer):
 
     indexes maps each arch directory to the entries to keep from its current index.
     """
-    prefix = config.apk.repository.prefix
+    prefix = repository(config).prefix
     manifest = set()
+    added = {}
     for key, path in packages.items():
         arch = PurePosixPath(key).parent.name
         destination = repo / key
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
-        entries = sorted([*indexes.get(arch, []), apk.index_entry(path.read_bytes())], key=index_order)
+        added.setdefault(arch, []).append(apk.index_entry(path.read_bytes()))
+        manifest.add(key)
+    for arch, entries in added.items():
         index = f"{prefix}/{arch}/{INDEX}"
+        entries = sorted([*indexes.get(arch, []), *entries], key=index_order)
         (repo / index).write_bytes(apk.write_index(entries, config.bucket.label, signer))
-        manifest |= {key, index}
+        manifest.add(index)
     if signer:
         key = f"{prefix}/{signer.name}"
         (repo / key).write_bytes(signer.public_key)
@@ -65,12 +82,12 @@ def index_order(entry):
 
 
 def lock_key(config):
-    return f"{config.apk.repository.prefix}/.publish.lock"
+    return f"{config.repositories['apk'].prefix}/.publish.lock"
 
 
 def check_key(context, plan, existing, signer):
     """Block unless the repository's key, if any, is this origin's and matches APK_PRIVATE_KEY_FILE."""
-    prefix = context.config.apk.repository.prefix
+    prefix = repository(context.config).prefix
     for key in sorted(existing):
         path = PurePosixPath(key)
         if str(path.parent) == prefix and path.name.endswith(".rsa.pub") and path.name != signer.name:
@@ -91,18 +108,19 @@ def check_signatures(plan, packages, signer):
 
 
 def kept_entries(context, existing, packages, arch, stale):
-    """Entries of the current arch index to keep; collect keys of this package's replaced files in stale."""
+    """Entries of the current arch index to keep; collect keys of this project's replaced files in stale."""
     config = context.config
-    prefix = config.apk.repository.prefix
+    prefix, history = repository(config).prefix, repository(config).history
+    names = package_names(config)
     path = context.workdir / f"{arch}-{INDEX}"
     current = path.read_bytes() if context.bucket.download_optional(f"{prefix}/{arch}/{INDEX}", path) else None
     kept = []
     for text, fields in apk.read_index(current):
         key = f"{prefix}/{arch}/{fields['P']}-{fields['V']}.apk"
-        if fields["P"] != config.apk.package_name:
+        if fields["P"] not in names:
             kept.append(text)
         elif key not in packages:
-            if config.apk.repository.history == "bucket" and key in existing:
+            if history == "bucket" and key in existing:
                 kept.append(text)
             elif key in existing:
                 stale.append(key)
@@ -111,9 +129,7 @@ def kept_entries(context, existing, packages, arch, stale):
 
 def plan(context):
     config = context.config
-    if config.apk is None:
-        raise RuntimeError("apk: add an [apk] section")
-    prefix, package_name, version = config.apk.repository.prefix, config.apk.package_name, config.project.version
+    prefix, names, version = repository(config).prefix, package_names(config), config.project.version
     result = Plan("apk")
     packages = find_packages(config)
     existing = set(context.bucket.list(prefix))
@@ -123,9 +139,9 @@ def plan(context):
         return result
     check_key(context, result, existing, signer)
     check_signatures(result, packages, signer)
-    marker = release_marker_key(prefix, package_name, version)
-    name = f"{package_name} {version}"
-    if result.blockers or not plan_release(context, result, existing, packages, marker, name):
+    markers = release_markers(prefix, names, version)
+    name = f"{' '.join(names)} {version}"
+    if result.blockers or not plan_release(context, result, existing, packages, markers, name):
         return result
 
     stale = []
@@ -142,17 +158,15 @@ def plan(context):
         immutable=lambda key: key.suffix == ".apk",
     )
     result.actions += [Delete(key) for key in sorted(stale)]
-    result.actions.append(marker_upload(context, marker, name))
+    result.actions += marker_uploads(context, markers, name)
     return result
 
 
 def serve_repository(config, workdir, port=None):
     """Serve this release alone for local install tests."""
-    if not (config.apk and config.apk.repository):
-        raise RuntimeError("apk.repository: required for an Alpine repository")
+    prefix, names = repository(config).prefix, package_names(config)
     signer = apk.signer_from_env(config.origin)
     stage(config, workdir / "repo", find_packages(config), {}, signer)
-    prefix, package_name = config.apk.repository.prefix, config.apk.package_name
     trust = (
         [f"wget -O /etc/apk/keys/{signer.name} http://localhost:{{port}}/{prefix}/{signer.name}"]
         if signer
@@ -165,7 +179,7 @@ def serve_repository(config, workdir, port=None):
             "docker run --network=host --rm -it alpine:latest sh",
             "# inside the container:",
             *(line.format(port=port) for line in trust),
-            f"apk add{allow} --repository http://localhost:{port}/{prefix} {package_name}",
+            f"apk add{allow} --repository http://localhost:{port}/{prefix} {' '.join(names)}",
         ],
         port,
     )

@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
 COPY src/hello.c /src/
 RUN mkdir /app && gcc -O2 -s -o /app/hello /src/hello.c
 
-FROM scratch
+FROM scratch AS hello
 COPY --from=app /app/hello /usr/bin/hello
 COPY src/hello.1 /usr/share/man/man1/
 COPY src/hello.service /usr/lib/systemd/system/

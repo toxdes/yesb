@@ -23,18 +23,18 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64"]
 
-[deb]
+[packages.example.deb]
 
-[rpm]
+[packages.example.rpm]
 
 [bucket]
 url = "https://packages.example.com"
 origin = "example"
 
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 
-[rpm.repository]
+[repositories.rpm]
 from = "bucket"
 """
 
@@ -46,9 +46,10 @@ class UserContractTests(unittest.TestCase):
     def test_repository_locations(self):
         config = self.config
         self.assertEqual(
-            (config.deb.repository.prefix, config.rpm.repository.prefix, config.bucket.prefix), ("apt", "rpm", "releases")
+            (config.repositories["apt"].prefix, config.repositories["rpm"].prefix, config.bucket.prefix),
+            ("apt", "rpm", "releases"),
         )
-        self.assertEqual(apt.Layout(self.config).pool, "apt/pool/main/e/example")
+        self.assertEqual(apt.Layout(self.config).pool("example"), "apt/pool/main/e/example")
 
     def test_apt_release_identity(self):
         options = apt.repository_options(self.config, {})
@@ -73,8 +74,8 @@ class UserContractTests(unittest.TestCase):
         )
 
     def test_package_names(self):
-        self.assertEqual((self.config.deb.package_name, self.config.rpm.package_name), ("example", "example"))
-        files = (self.config.artifacts["deb.amd64"].file, self.config.artifacts["rpm.amd64"].file)
+        self.assertEqual([package.name for package in self.config.having("deb")], ["example"])
+        files = (self.config.artifacts["example.deb.amd64"].file, self.config.artifacts["example.rpm.amd64"].file)
         self.assertEqual(files, ("example_1.2.3_amd64.deb", "example-1.2.3-1.x86_64.rpm"))
 
 

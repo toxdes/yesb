@@ -25,13 +25,16 @@ class Bucket:
     def from_env(cls):
         """Use boto3's own lookup: AWS_* variables, AWS_PROFILE, or ~/.aws. Region defaults to auto, as R2 needs."""
         import boto3
+        import botocore.config
 
         bucket = require_env("AWS_BUCKET")["AWS_BUCKET"]
         session = boto3.session.Session()
         if session.get_credentials() is None:
             raise RuntimeError("no storage credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or AWS_PROFILE")
         region = session.region_name or os.environ.get("AWS_REGION") or "auto"
-        return cls(session.client("s3", region_name=region), bucket)
+        # Standard retries back off on throttling, such as R2 429s and MinIO SlowDown 503s.
+        retries = botocore.config.Config(retries={"mode": "standard", "max_attempts": 10})
+        return cls(session.client("s3", region_name=region, config=retries), bucket)
 
     def upload_file(self, path, key, headers=None, progress=None):
         self.client.upload_file(str(path), self.name, key, ExtraArgs=dict(headers or {}), Callback=progress)

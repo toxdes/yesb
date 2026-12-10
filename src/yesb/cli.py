@@ -27,31 +27,30 @@ def _check(args):
     """Fail on what would stop a build or publish; warn about keys CI may set instead."""
     config = _config(args)
     configured = [target.name for target in TARGETS if target.configured(config)]
-    repositories = [name for name, _, _ in config.repositories() if name in ("apt", "rpm")]
+    repositories = [name for name in config.repositories if name in ("apt", "rpm")]
     tools = {"docker"}
-    if config.rpm or repositories:
+    if config.having("rpm") or repositories:
         tools.add("gpg")
-    if config.aur:
+    if config.having("aur"):
         tools |= {"git", "ssh"}
-    if config.homebrew:
+    if config.having("homebrew"):
         tools.add("git")
-    if config.apk:
+    if config.having("apk"):
         tools.add("openssl")
     check_tools(*sorted(tools))
     platforms = {*config.build.archs, *(config.docker.archs if config.docker else ())}
     require_buildx([arch for arch in Arch if arch in platforms])
-    unsigned = [what for what, on in (("RPMs", config.rpm), ("repositories", repositories)) if on]
+    unsigned = [what for what, on in (("RPMs", config.having("rpm")), ("repositories", repositories)) if on]
     if unsigned and gpg_signer() is None:
         print(f"warning: GPG_KEY_ID is unset: {' and '.join(unsigned)} are unsigned", file=sys.stderr)
-    if config.apk and apk_signer(config.origin) is None:
+    if config.having("apk") and apk_signer(config.origin) is None:
         print(f"warning: {APK_KEY_ENV} is unset: apks are unsigned and cannot be published", file=sys.stderr)
     print(f"{config.project.id} {config.project.version}: ok")
     print(f"targets: {' '.join(configured) or '(none)'}")
     if config.github:
-        for name, section, repository in config.repositories():
+        for name, repository in config.repositories.items():
             if name != "apk" and repository.history is None:
-                format = "deb" if name == "apt" else name
-                print(f'hint: [{format}.repository] history = "github" keeps earlier versions installable')
+                print(f'hint: [repositories.{name}] history = "github" keeps earlier versions installable')
 
 
 def _build(args):
@@ -63,7 +62,7 @@ def _lint(args):
     findings, tools = lint(config)
     if not tools:
         raise RuntimeError("nothing to lint: add [deb], [rpm], or [aur]")
-    remaining, unused = unaccepted(findings, config.package.lint_overrides, tools)
+    remaining, unused = unaccepted(findings, config.lint_overrides, tools)
     for finding in remaining:
         print(finding)
     for override in unused:
@@ -105,7 +104,8 @@ def _ci_init(args):
     print(f"wrote {path}")
     if names:
         print("set these repository secrets (Settings > Secrets and variables > Actions):")
-        print("".join(f"  {name}\n" for name in names), end="")
+        for name in names:
+            print(f"  {name}" + (f"  (optional: {ci.OPTIONAL[name]})" if name in ci.OPTIONAL else ""))
     if known_hosts:
         print("pinned these SSH host keys; check them against the host's published fingerprints:")
         print("".join(f"  {line}\n" for line in known_hosts), end="")

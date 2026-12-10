@@ -5,6 +5,7 @@ import subprocess
 import threading
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 from pathlib import Path
 
@@ -13,11 +14,11 @@ from support import MemoryBucket, MemoryReleases, Project
 from yesb.config import ConfigError
 
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
-from yesb.publish import apt, github, repository, rpm
+from yesb.publish import apt, github, homebrew, repository, rpm
 from yesb.publish import bucket as bucket_target
 from yesb.publish.docker import docker_command
 from yesb.publish.homebrew import find_archives, generate_formula
-from yesb.publish.repository import bind, release_marker_key, release_state
+from yesb.publish.repository import bind, release_markers, release_state
 from yesb.repo.apt import merge_packages
 
 
@@ -60,8 +61,8 @@ class BucketTests(unittest.TestCase):
 
     def test_the_install_script_is_replaced_when_it_changes(self):
         toml = (
-            '\n[build]\nplatforms = ["linux/amd64"]\n\n[archive]\n\n[bucket]\nurl = "https://downloads.example.com"\nartifacts = ["archive", "install_script"]\n'
-            '\n[install_script]\nfrom = "bucket"\n'
+            '\n[build]\nplatforms = ["linux/amd64"]\n\n[packages.example.archive]\n\n[bucket]\nurl = "https://downloads.example.com"\nartifacts = ["archive", "install_script"]\n'
+            '\n[packages.example.install_script]\nfrom = "bucket"\n'
         )
         files = {"dist/example_1.2.3_linux_amd64.tar.gz": "tar", "dist/example-install.sh": "#!/bin/sh\n"}
         project = Project(self, toml, files=files)
@@ -101,7 +102,9 @@ class BucketTests(unittest.TestCase):
 
     def test_missing_artifact_fails_before_planning(self):
         project = Project(self, ZIP)
-        with self.assertRaisesRegex(RuntimeError, "missing from .*dist: example-1.2.3.zip; run yesb build"):
+        with self.assertRaisesRegex(
+            RuntimeError, "missing from .*dist: example-1.2.3.zip; yesb build does not make files without a source"
+        ):
             self.plan(project, MemoryBucket())
 
 
@@ -245,11 +248,11 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(render(plan), "docker\n  ! example 1.2.3 is partially published")
 
     def test_release_state(self):
-        packages, marker = {"apt/pool/a_1.deb"}, "apt/.published/a/1.published"
-        self.assertEqual(release_state({"apt/pool/a_0.deb"}, packages, marker), "new")
-        self.assertEqual(release_state({"apt/pool/a_1.deb", marker}, packages, marker), "published")
-        self.assertEqual(release_state({"apt/pool/a_1.deb"}, packages, marker), ["apt/pool/a_1.deb"])
-        self.assertEqual(release_marker_key("rpm", "app", "3.0.0"), "rpm/.published/app/3.0.0.published")
+        packages, markers = {"apt/pool/a_1.deb"}, ["apt/.published/a/1.published"]
+        self.assertEqual(release_state({"apt/pool/a_0.deb"}, packages, markers), "new")
+        self.assertEqual(release_state({"apt/pool/a_1.deb", *markers}, packages, markers), "published")
+        self.assertEqual(release_state({"apt/pool/a_1.deb"}, packages, markers), ["apt/pool/a_1.deb"])
+        self.assertEqual(release_markers("rpm", ["app"], "3.0.0"), ["rpm/.published/app/3.0.0.published"])
 
 
 DOCKER = """
@@ -297,13 +300,13 @@ file = "example-{version}-macos-arm64.zip"
 url = "https://downloads.example.com"
 artifacts = ["macos.amd64", "macos.arm64"]
 
-[homebrew]
+[packages.example.homebrew]
 tap = "example/tap"
 from = "bucket"
 formula = "example"
 archives = { macos_amd64 = "macos.amd64", macos_arm64 = "macos.arm64" }
 
-[[homebrew.assets]]
+[[packages.example.homebrew.assets]]
 source = "share/man/man1/example.1"
 destination = "man1"
 """
@@ -318,7 +321,8 @@ class HomebrewTests(unittest.TestCase):
         )
         config = project.config()
 
-        formula = generate_formula(config, find_archives(config))
+        package = config.packages["example"]
+        formula = generate_formula(config, package, find_archives(config, package))
 
         self.assertIn("class Example < Formula", formula)
         self.assertIn("depends_on :macos", formula)
@@ -328,7 +332,7 @@ class HomebrewTests(unittest.TestCase):
         self.assertIn('bin.install "example"', formula)
         self.assertIn('man1.install "share/man/man1/example.1"', formula)
         self.assertIn('url "https://downloads.example.com/releases/example-1.2.3-macos-arm64.zip"', formula)
-        self.assertEqual(config.homebrew.remote, "git@github.com:example/homebrew-tap.git")
+        self.assertEqual(config.packages["example"].homebrew.remote, "git@github.com:example/homebrew-tap.git")
 
     def test_linux_archives_install_their_tree_and_each_os_gets_its_own(self):
         toml = (
@@ -337,7 +341,7 @@ class HomebrewTests(unittest.TestCase):
                 'archives = { macos = "macos.amd64", linux = "archive" }',
             )
             .replace('artifacts = ["macos.amd64", "macos.arm64"]', 'artifacts = ["macos.amd64", "archive"]')
-            .replace("[artifacts.", '[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[archive]\n\n[artifacts.', 1)
+            .replace("[artifacts.", '[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[packages.example.archive]\n\n[artifacts.', 1)
         )
         files = {
             "dist/example-1.2.3-macos-x86_64.zip": "mac",
@@ -346,12 +350,32 @@ class HomebrewTests(unittest.TestCase):
         }
         config = Project(self, toml, files=files).config()
 
-        formula = generate_formula(config, find_archives(config))
+        package = config.packages["example"]
+        formula = generate_formula(config, package, find_archives(config, package))
 
         self.assertNotIn("depends_on", formula)
         self.assertIn('  on_macos do\n    url "https://downloads.example.com/releases/example-1.2.3-macos-x86_64.zip"', formula)
         self.assertIn('  on_linux do\n    on_intel do\n      url "https://downloads.example.com/releases/example_1.2.3_linux_amd64.tar.gz"', formula)
         self.assertIn('    if OS.linux?\n      prefix.install Dir["*"]\n    else\n      bin.install "example"', formula)
+
+    def test_plan_blocks_when_an_archive_lacks_a_file_the_formula_installs(self):
+        project = Project(self, HOMEBREW)
+        (project.root / "dist").mkdir()
+        for cpu in ("x86_64", "arm64"):
+            with zipfile.ZipFile(project.root / f"dist/example-1.2.3-macos-{cpu}.zip", "w") as archive:
+                archive.writestr("example-1.2.3/example", "binary")
+                archive.writestr("example-1.2.3/share/man/man1/example.1.gz", "page")
+        config = project.config()
+
+        plan = homebrew.plan(Context(config, project.root))
+
+        self.assertEqual(
+            plan.blockers,
+            [
+                f"example-1.2.3-macos-{cpu}.zip: has no share/man/man1/example.1, which the formula installs"
+                for cpu in ("x86_64", "arm64")
+            ],
+        )
 
     def test_archive_keys_name_an_os_and_cover_both_cpus(self):
         cases = [
@@ -369,22 +393,26 @@ class RepositoryTests(unittest.TestCase):
     def test_apt_merge_keeps_other_projects_and_only_the_current_version(self):
         existing = (
             "Package: example\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/e/example_2.9.0_amd64.deb\n\n"
-            "Package: other\nVersion: 2.0.0\nArchitecture: amd64\nFilename: pool/o/other_2.0.0_amd64.deb\n"
+            "Package: example-hub\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/e/example-hub_2.9.0_amd64.deb\n\n"
+            "Package: exam\nVersion: 1.0.0\nArchitecture: amd64\nFilename: pool/e/exam_1.0.0_amd64.deb\n"
         )
-        current = "Package: example\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/e/example_3.0.0_amd64.deb\n"
+        current = (
+            "Package: example\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/e/example_3.0.0_amd64.deb\n\n"
+            "Package: example-hub\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/e/example-hub_3.0.0_amd64.deb\n"
+        )
 
-        merged = merge_packages(existing, current, "example")
+        merged = merge_packages(existing, current, ["example", "example-hub"])
 
-        self.assertIn("Version: 3.0.0", merged)
+        self.assertEqual(merged.count("Version: 3.0.0"), 2)
         self.assertNotIn("Version: 2.9.0", merged)
-        self.assertIn("Package: other", merged)
+        self.assertIn("Package: exam\n", merged)
 
 
     def test_apt_merge_adds_history_entries_of_the_project(self):
         current = "Package: example\nVersion: 3.0.0\nArchitecture: amd64\nFilename: pool/e/example_3.0.0_amd64.deb\n"
         history = "Package: example\nVersion: 2.9.0\nArchitecture: amd64\nFilename: pool/gh/v2.9.0/example_2.9.0_amd64.deb\n"
 
-        merged = merge_packages("", current, "example", history)
+        merged = merge_packages("", current, ["example"], history)
 
         self.assertIn("Version: 3.0.0", merged)
         self.assertIn("Filename: pool/gh/v2.9.0/example_2.9.0_amd64.deb", merged)
@@ -397,7 +425,7 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64"]
 
-[deb]
+[packages.example.deb]
 
 [github]
 repository = "o/example"
@@ -408,7 +436,7 @@ artifacts = ["deb"]
 url = "https://packages.example.com"
 origin = "repo_origin"
 
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 history = "MODE"
 """
@@ -510,19 +538,19 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64"]
 
-[deb]
+[packages.example.deb]
 
-[rpm]
+[packages.example.rpm]
 
 [bucket]
 url = "https://packages.example.com"
 origin = "repo_origin"
 label = "repo_label"
 
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 
-[rpm.repository]
+[repositories.rpm]
 from = "bucket"
 """
 SHARED_FILES = {"dist/example_1.2.3_amd64.deb": "deb", "dist/example-1.2.3-1.x86_64.rpm": "rpm"}

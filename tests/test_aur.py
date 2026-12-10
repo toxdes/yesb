@@ -15,7 +15,7 @@ from yesb.plan import Change, Context
 from yesb.publish.aur import binary_recipe, generate_srcinfo, package_update, recipe, validate_relationships
 
 HELPER = "example/aur-helper@sha256:" + "a" * 64
-AUR = f'\nmaintainer = "Maintainer <maintainer@example.com>"\n\n[helper_images]\naur = "{HELPER}"\n\n[aur]\n'
+AUR = f'\nmaintainer = "Maintainer <maintainer@example.com>"\n\n[helper_images]\naur = "{HELPER}"\n\n[packages.example.aur]\n'
 REQUIRED = {"provides": ["example=1.2.3"], "conflicts": ["example"]}
 
 
@@ -40,7 +40,7 @@ def package(name, provides=None, conflicts=None):
 
 def rendered(project, kind):
     config = project.config()
-    return recipe(config, config.aur.package(kind))
+    return recipe(config, config.packages["example"].aur.package(kind))
 
 
 class AurRelationshipTests(unittest.TestCase):
@@ -65,8 +65,8 @@ class AurRelationshipTests(unittest.TestCase):
 
     def test_each_package_has_its_own_table(self):
         files = {"PKGBUILD": "", "PKGBUILD.git": ""}
-        toml = AUR + '\n[aur.source]\nrecipe = "PKGBUILD"\nname = "other"\n\n[aur.git]\nrecipe = "PKGBUILD.git"\n'
-        aur = Project(self, toml, files=files).config().aur
+        toml = AUR + '\n[packages.example.aur.source]\nrecipe = "PKGBUILD"\nname = "other"\n\n[packages.example.aur.git]\nrecipe = "PKGBUILD.git"\n'
+        aur = Project(self, toml, files=files).config().packages["example"].aur
         self.assertEqual([(p.kind, p.name) for p in aur.packages], [("source", "other"), ("git", "other-git")])
         self.assertEqual(aur.canonical, "other")
 
@@ -76,12 +76,13 @@ class AurRecipeTests(unittest.TestCase):
         config = Project(
             self,
             AUR
-            + '\n[aur.bin]\nfrom = "bucket"\n\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[archive]\n'
+            + '\n[packages.example.aur.bin]\nfrom = "bucket"\n\n[build]\nplatforms = ["linux/amd64", "linux/arm64"]\n\n[packages.example.archive]\n'
             + '\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n',
             files={"dist/example_1.2.3_linux_amd64.tar.gz": "amd64", "dist/example_1.2.3_linux_arm64.tar.gz": "arm64"},
         ).config()
 
-        pkgbuild = binary_recipe(config, aur.release_archives(config), "maintainer")
+        owner = config.packages["example"]
+        pkgbuild = binary_recipe(config, owner, aur.release_archives(config, owner))
 
         self.assertEqual(sourced(pkgbuild, "provides", "conflicts"), ["example=1.2.3", "example"])
         self.assertIn("::https://packages.example.com/releases/example_1.2.3_linux_amd64.tar.gz", pkgbuild)
@@ -94,9 +95,25 @@ class AurRecipeTests(unittest.TestCase):
                 )
             validate_relationships(result.stdout, "example-bin", REQUIRED)
 
+    def test_binary_recipe_lists_only_the_built_architectures(self):
+        config = Project(
+            self,
+            AUR
+            + '\n[packages.example.aur.bin]\nfrom = "bucket"\n\n[build]\nplatforms = ["linux/amd64"]\n\n[packages.example.archive]\n'
+            + '\n[bucket]\nurl = "https://packages.example.com"\nartifacts = ["archive"]\n',
+            files={"dist/example_1.2.3_linux_amd64.tar.gz": "amd64"},
+        ).config()
+
+        owner = config.packages["example"]
+        pkgbuild = binary_recipe(config, owner, aur.release_archives(config, owner))
+
+        self.assertIn("arch=('x86_64')\n", pkgbuild)
+        self.assertIn("source_x86_64=", pkgbuild)
+        self.assertNotIn("aarch64", pkgbuild)
+
     def test_git_recipe_gets_static_pkgver_and_template_is_untouched(self):
         original = 'pkgname=example-git\npkgver=0.1\nprovides=("example=${pkgver}")\nconflicts=(example)\n'
-        project = Project(self, AUR + '\n[aur.git]\nrecipe = "PKGBUILD"\n', files={"PKGBUILD": original})
+        project = Project(self, AUR + '\n[packages.example.aur.git]\nrecipe = "PKGBUILD"\n', files={"PKGBUILD": original})
 
         pkgbuild = rendered(project, "git")
 
@@ -105,7 +122,7 @@ class AurRecipeTests(unittest.TestCase):
 
     def test_stable_source_recipe_pins_the_release_tag(self):
         original = 'pkgname=example\npkgver=0.1\nsource=("git+https://example.com/example.git#tag=v${pkgver}")\n'
-        project = Project(self, AUR + '\n[aur.source]\nrecipe = "PKGBUILD.source"\n', files={"PKGBUILD.source": original})
+        project = Project(self, AUR + '\n[packages.example.aur.source]\nrecipe = "PKGBUILD.source"\n', files={"PKGBUILD.source": original})
 
         self.assertEqual(
             sourced(rendered(project, "source"), "source"), ["git+https://example.com/example.git#tag=v1.2.3"]
@@ -117,7 +134,7 @@ class AurRecipeTests(unittest.TestCase):
             'source=("git+https://example.com/example.git#tag=v${_version}")\n'
         )
         project = Project(
-            self, AUR + '\n[aur.source]\nrecipe = "PKGBUILD.source"\n', version="2.0.0-rc1", files={"PKGBUILD.source": original}
+            self, AUR + '\n[packages.example.aur.source]\nrecipe = "PKGBUILD.source"\n', version="2.0.0-rc1", files={"PKGBUILD.source": original}
         )
 
         pkgbuild = rendered(project, "source")
@@ -128,7 +145,7 @@ class AurRecipeTests(unittest.TestCase):
     def test_stable_source_rejects_a_moving_version_function(self):
         project = Project(
             self,
-            AUR + '\n[aur.source]\nrecipe = "PKGBUILD.source"\n',
+            AUR + '\n[packages.example.aur.source]\nrecipe = "PKGBUILD.source"\n',
             files={"PKGBUILD.source": "pkgver=1.2.3\npkgver() { echo moving; }\n"},
         )
         with self.assertRaisesRegex(RuntimeError, "must not define pkgver"):
@@ -136,26 +153,13 @@ class AurRecipeTests(unittest.TestCase):
 
     def test_missing_template_is_a_config_error(self):
         with self.assertRaises(ConfigError) as caught:
-            Project(self, AUR + '\n[aur.source]\nrecipe = "missing"\n').config()
+            Project(self, AUR + '\n[packages.example.aur.source]\nrecipe = "missing"\n').config()
         self.assertIn("aur.source.recipe: not a file", caught.exception.problems[0])
 
-    def test_old_keys_name_their_replacement(self):
-        toml = AUR + 'source_pkgbuild = "x"\n\n[hosting.aur]\nmaintainer = "x"\n'
-        with self.assertRaises(ConfigError) as caught:
-            Project(self, toml).config()
-        self.assertEqual(
-            caught.exception.problems,
-            [
-                "hosting: replaced by [bucket] url, origin, label, prefix and [deb.repository], [rpm.repository], "
-                "[apk.repository]",
-                "aur.source_pkgbuild: moved to [aur.source] recipe",
-            ],
-        )
-
     def test_maintainer_defaults_to_the_project(self):
-        toml = AUR + '\n[aur.git]\nrecipe = "PKGBUILD.git"\n'
+        toml = AUR + '\n[packages.example.aur.git]\nrecipe = "PKGBUILD.git"\n'
         config = Project(self, toml, files={"PKGBUILD.git": ""}).config()
-        self.assertEqual(config.aur.maintainer, "Maintainer <maintainer@example.com>")
+        self.assertEqual(config.packages["example"].aur.maintainer, "Maintainer <maintainer@example.com>")
 
 
 class NoBucket:
@@ -170,7 +174,7 @@ class AurPlanTests(unittest.TestCase):
         self.workdir = Path(directory.name)
         self.project = Project(
             self,
-            AUR + '\n[aur.git]\nrecipe = "PKGBUILD.git"\n',
+            AUR + '\n[packages.example.aur.git]\nrecipe = "PKGBUILD.git"\n',
             files={"PKGBUILD.git": "pkgname=example-git\npkgver=0.1\n"},
         )
 
@@ -188,13 +192,14 @@ class AurPlanTests(unittest.TestCase):
 
         with patch.object(aur, "run", side_effect=clone), patch.object(aur, "generate_srcinfo", return_value=srcinfo):
             context = self.context()
-            return package_update(context, context.config.aur.package("git"), "pkgver=1.2.3\n")
+            owner = context.config.packages["example"].aur
+            return package_update(context, owner, owner.package("git"), "pkgver=1.2.3\n")
 
     def test_plans_only_configured_packages_without_storage(self):
         with patch.object(aur, "check_tools"), patch.object(aur, "package_update") as update:
             plan = aur.plan(self.context())
 
-        self.assertEqual([call.args[1].name for call in update.call_args_list], ["example-git"])
+        self.assertEqual([call.args[2].name for call in update.call_args_list], ["example-git"])
         self.assertEqual(len(plan.actions), 1)
 
     def test_compares_with_the_published_recipe(self):
@@ -252,7 +257,7 @@ class SrcinfoHelperTests(unittest.TestCase):
 
     def test_helper_image_must_be_digest_pinned(self):
         with self.assertRaises(ConfigError) as caught:
-            Project(self, '\n[helper_images]\naur = "archlinux:latest"\n\n[aur.git]\nrecipe = "VERSION"\n').config()
+            Project(self, '\n[helper_images]\naur = "archlinux:latest"\n\n[packages.example.aur.git]\nrecipe = "VERSION"\n').config()
         self.assertEqual(caught.exception.problems, ["helper_images.aur: must be pinned by sha256 digest"])
 
 

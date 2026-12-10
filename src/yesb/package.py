@@ -140,6 +140,11 @@ REPRODUCIBLE_RPM = [
 ]
 
 
+# Symbol versions other than glibc's differ between distributions: Debian's libcurl has
+# CURL_OPENSSL_4, Fedora's has none. Keep libfoo.so.N() and GLIBC_*, drop the rest.
+PORTABLE_REQUIRES = "%global __requires_exclude ^[^(]+[.]so[^(]*[(](G[^L]|GL[^I]|GLI[^B]|GLIB[^C]|GLIBC[^_]|[^G)])[^)]*[)]"
+
+
 def build_rpm(spec, arch, tree, workdir, output):
     rpm = spec["rpm"]
     for directory in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"):
@@ -151,7 +156,8 @@ def build_rpm(spec, arch, tree, workdir, output):
     files += [rpm_file(path) for path in entries(staged)]
     relations = "\n".join(f"{tag}: {value}" for tag, values in rpm["relations"].items() for value in values)
     newline = "\n"
-    spec_text = f"""Name:           {rpm["package_name"]}
+    spec_text = f"""{PORTABLE_REQUIRES}
+Name:           {rpm["package_name"]}
 Version:        {spec["package_version"]}
 Release:        {rpm["release"]}%{{?dist}}
 Summary:        {spec["description"]}

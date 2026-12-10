@@ -32,14 +32,18 @@ def parse_packages(content):
     return stanzas
 
 
-def merge_packages(existing, current, package_name=None, history=""):
-    """Merge indexes: this project's entries become current plus history; others are kept."""
+def merge_packages(existing, current, package_names=(), history=""):
+    """Merge indexes: entries of package_names become current plus history; others are kept."""
     merged = parse_packages(existing)
-    if package_name:
-        merged = {identity: stanza for identity, stanza in merged.items() if identity[0] != package_name}
+    merged = {identity: stanza for identity, stanza in merged.items() if identity[0] not in package_names}
     merged.update(parse_packages(history))
     merged.update(parse_packages(current))
     return "\n\n".join(merged[key] for key in sorted(merged)) + ("\n" if merged else "")
+
+
+def pool_path(component, name):
+    """The directory of a package's debs below the repository prefix."""
+    return f"pool/{component}/{name[0]}/{name}"
 
 
 def parse_control(deb_path):
@@ -62,33 +66,35 @@ def build_repo(
     component,
     suite,
     archs,
-    package_name,
+    package_names,
     origin,
     label,
     existing_packages=None,
     history=None,
 ):
     prefix_dir = root_dir / prefix
-    pool_dir = prefix_dir / "pool" / component / package_name[0] / package_name
-    pool_dir.mkdir(parents=True, exist_ok=True)
-
+    pooled = []
     for deb in debs:
+        name = parse_control(deb)["Package"]
+        if name not in package_names:
+            raise RuntimeError(f"{deb.name}: package {name} is not one of {', '.join(package_names)}")
+        pool_dir = prefix_dir / pool_path(component, name)
+        pool_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(deb, pool_dir / deb.name)
+        pooled.append(pool_dir / deb.name)
 
     for arch in archs:
         bins_dir = prefix_dir / "dists" / suite / component / f"binary-{arch}"
         bins_dir.mkdir(parents=True, exist_ok=True)
 
-        arch_debs = [pool_dir / d.name for d in debs if d.name.endswith(f"_{arch}.deb")]
+        arch_debs = [path for path in pooled if path.name.endswith(f"_{arch}.deb")]
         if not arch_debs:
             continue
 
         entries = []
         for deb_path in sorted(arch_debs):
             control = parse_control(deb_path)
-            rel_name = (
-                f"pool/{component}/{package_name[0]}/{package_name}/{deb_path.name}"
-            )
+            rel_name = deb_path.relative_to(prefix_dir).as_posix()
             md5, sha1, sha256, size = compute_hashes(deb_path)
 
             control["Filename"] = rel_name
@@ -101,7 +107,7 @@ def build_repo(
 
         content = "\n\n".join(entries) + "\n"
         content = merge_packages(
-            (existing_packages or {}).get(arch, ""), content, package_name, (history or {}).get(arch, "")
+            (existing_packages or {}).get(arch, ""), content, package_names, (history or {}).get(arch, "")
         )
         (bins_dir / "Packages").write_text(content)
         with gzip.open(bins_dir / "Packages.gz", "wt") as fp:

@@ -13,7 +13,7 @@ repository = "https://github.com/o/example"
 [build]
 platforms = ["linux/amd64", "linux/arm64"]
 
-[rpm]
+[packages.example.rpm]
 
 [github]
 tag = "release-{{version}}"
@@ -23,14 +23,14 @@ artifacts = ["rpm"]
 url = "https://packages.example.com"
 origin = "example"
 
-[rpm.repository]
+[repositories.rpm]
 from = "bucket"
 
 [helper_images]
 rpm = "{HELPER}"
 aur = "{HELPER}"
 
-[aur.git]
+[packages.example.aur.git]
 recipe = "PKGBUILD.git"
 """
 
@@ -60,7 +60,10 @@ class CiTests(unittest.TestCase):
         self.assertIn(f"uvx yesb@{__version__} lint", text)
         build = text[text.index(f"yesb@{__version__} build") :]
         self.assertIn("GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}", build[: build.index("- run:")])
+        lint = text[text.index(f"yesb@{__version__} lint") :]
+        self.assertIn("GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}", lint[: lint.index("- run:")])
         self.assertIn("GH_TOKEN: ${{ github.token }}", text[text.index("publish --all") :])
+        self.assertIn("AWS_REGION: ${{ secrets.AWS_REGION }}", text[text.index("publish --all") :])
 
     def test_bucket_downloads_need_only_storage(self):
         toml = '\n[artifacts.zip]\nfile = "x.zip"\n\n[bucket]\nurl = "https://x.example.com"\nartifacts = ["zip"]\n'

@@ -54,9 +54,11 @@ class InitTests(unittest.TestCase):
         self.assertEqual((root / "VERSION").read_text(), "0.1.0\n")
         config = load_config(root / "release.toml")
         self.assertEqual(config.project.license, "MIT")
-        self.assertEqual((config.aur.package("bin").download_from, config.homebrew.download_from), ("bucket", "bucket"))
-        self.assertEqual(config.bucket.artifacts, ("archive.amd64", "archive.arm64", "macos", "install_script"))
-        self.assertTrue(config.docker and config.install_script and config.deb.repository)
+        package = config.packages["tool"]
+        self.assertEqual((package.stage, package.description), ("tool", ANSWERS["description"]))
+        self.assertEqual((package.aur.package("bin").download_from, package.homebrew.download_from), ("bucket", "bucket"))
+        self.assertEqual(config.bucket.artifacts, ("tool.archive.amd64", "tool.archive.arm64", "macos", "tool.install_script"))
+        self.assertTrue(config.docker and package.install_script and "apt" in config.repositories)
         self.assertIn("yesb init --yes --id tool", output)
 
     def test_the_printed_command_gives_the_same_files(self):
@@ -71,10 +73,10 @@ class InitTests(unittest.TestCase):
 
         for name in ("release.toml", "Dockerfile", "VERSION"):
             self.assertEqual((second / name).read_text(), (first / name).read_text(), name)
-        self.assertTrue((first / "Dockerfile").read_text().endswith("FROM scratch\nCOPY --from=build /app/tool /usr/bin/tool\n"))
+        self.assertTrue((first / "Dockerfile").read_text().endswith("FROM scratch AS tool\nCOPY --from=build /app/tool /usr/bin/tool\n"))
 
     def test_an_existing_release_toml_needs_force_and_gives_the_defaults(self):
-        old = '[project]\nid = "tool"\ndescription = "Old"\nversion_file = "VERSION"\n\n[deb.repository]\nfrom = "bucket"\n'
+        old = '[project]\nid = "tool"\ndescription = "Old"\nversion_file = "VERSION"\n\n[repositories.apt]\nfrom = "bucket"\n'
         root = self.project({"release.toml": old, "VERSION": "1.2.3\n"})
 
         with self.assertRaisesRegex(RuntimeError, "release.toml exists: pass --force"):
@@ -84,7 +86,7 @@ class InitTests(unittest.TestCase):
         prefilled = init.defaults(root)
         self.assertEqual((prefilled["description"], prefilled["targets"]), ("Old", ["apt"]))
         self.run_init(root, {**ANSWERS, "packages_url": "https://p.example.com"}, yes=True, force=True)
-        self.assertIn("[deb.repository]\n", (root / "release.toml").read_text())
+        self.assertIn("[repositories.apt]\n", (root / "release.toml").read_text())
         self.assertEqual((root / "VERSION").read_text(), "1.2.3\n")
 
     def test_invalid_answers_name_the_flag(self):
@@ -109,7 +111,8 @@ class InitTests(unittest.TestCase):
         self.assertEqual(init.https_url("https://github.com/example/tool.git"), "https://github.com/example/tool")
         self.assertEqual(init.spdx("Apache License\n Version 2.0, January 2004\n"), "Apache-2.0")
         self.assertEqual(init.spdx("GNU GENERAL PUBLIC LICENSE\n Version 3\n"), "")
-        self.assertEqual(init.stages("FROM a AS build\nFROM build as test\nFROM scratch\n"), (["build", "test"], True))
+        self.assertEqual(init.stages("FROM a AS build\nFROM build as test\nFROM scratch\n"), (["build", "test"], True, None))
+        self.assertEqual(init.stages("FROM a AS build\nFROM scratch AS files\n"), (["build", "files"], True, "files"))
 
 
 class PromptTests(unittest.TestCase):

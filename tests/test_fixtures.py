@@ -2,14 +2,17 @@
 
 Opt in by naming pinned helper images built from docker/*-helper.Dockerfile:
 YESB_TEST_APT_HELPER, YESB_TEST_RPM_HELPER, and YESB_TEST_AUR_HELPER.
+RPMs are signed with a new key, dated before the key existed.
 """
 
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from yesb import __version__
 from yesb.cli import main
@@ -36,6 +39,19 @@ def configure(release, helpers):
 
 @unittest.skipUnless(all(HELPERS.values()), "set YESB_TEST_APT_HELPER, YESB_TEST_RPM_HELPER, YESB_TEST_AUR_HELPER")
 class FixtureTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        environment = {"GNUPGHOME": home.name, "GPG_KEY_ID": "t@example.com", "SOURCE_DATE_EPOCH": "1577836800"}
+        patcher = patch.dict(os.environ, environment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        subprocess.run(
+            ["gpg", "--batch", "--quiet", "--passphrase", "", "--quick-gen-key", "Test <t@example.com>", "ed25519"],
+            check=True,
+            capture_output=True,
+        )
+
     def test_fixtures_build_and_lint_clean(self):
         for fixture in sorted(path for path in FIXTURES.iterdir() if path.is_dir()):
             with self.subTest(fixture.name), tempfile.TemporaryDirectory() as directory:

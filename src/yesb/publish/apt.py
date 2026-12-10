@@ -13,15 +13,15 @@ from yesb.process import check_tools
 from yesb.publish.repository import (
     archived,
     check_redirect,
-    marker_upload,
+    marker_uploads,
     plan_release,
-    release_marker_key,
+    release_markers,
     PUBLIC_KEYS,
     export_public_keys,
     serve,
     signing_key,
 )
-from yesb.repo.apt import parse_packages, stanza_fields
+from yesb.repo.apt import parse_packages, pool_path, stanza_fields
 from yesb.signing import signer_from_env
 from yesb.storage import IMMUTABLE
 
@@ -39,7 +39,9 @@ def upload_headers(relative):
 
 
 def find_debs(config):
-    return config.output_paths(f"deb.{arch.deb}" for arch in config.build.archs)
+    """Every package's built debs, mapped to their package name."""
+    debs = [artifact for artifact in config.built() if artifact.format == "deb"]
+    return dict(zip(config.output_paths(artifact.id for artifact in debs), (artifact.package for artifact in debs)))
 
 
 def load_existing_packages(bucket, prefix, suite, component, archs, destination):
@@ -76,18 +78,29 @@ def sign_release(release_path, key_id, passphrase=None):
     )
 
 
+def sign_repository(repo, layout, key_id):
+    """Sign Release as InRelease and Release.gpg and add the public keys; return the keys of the files added."""
+    release = confined_path(repo, f"{layout.prefix}/dists/{layout.suite}/Release")
+    sign_release(release, key_id, os.environ.get("GPG_PASSPHRASE"))
+    signer_from_env().verify(release.with_name("Release.gpg"), release)
+    dists = f"{layout.prefix}/dists/{layout.suite}"
+    return export_public_keys(key_id, repo, layout.prefix) | {f"{dists}/Release.gpg", f"{dists}/InRelease"}
+
+
 class Layout:
     """Where this project's packages live in the shared repository."""
 
     def __init__(self, config):
-        apt = config.deb and config.deb.repository
+        apt = config.repositories.get("apt")
         if apt is None:
-            raise RuntimeError("deb.repository: required for an APT repository")
+            raise RuntimeError("repositories.apt: required for an APT repository")
         self.prefix, self.suite, self.component = apt.prefix, apt.suite, apt.component
-        self.package_name = config.deb.package_name
+        self.package_names = [package.name for package in config.repository_packages("apt")]
         self.version = config.project.version
         self.archs = tuple(arch.deb for arch in config.build.archs)
-        self.pool = f"{self.prefix}/pool/{self.component}/{self.package_name[0]}/{self.package_name}"
+
+    def pool(self, name):
+        return f"{self.prefix}/{pool_path(self.component, name)}"
 
 
 ARCHIVE = "pool/gh"
@@ -100,10 +113,10 @@ def history_stanzas(context, layout, index, existing):
     entries and archives each stored one whose GitHub release holds the same
     file; the rest are dropped.
     """
-    mode = context.config.deb.repository.history
+    mode = context.config.repositories["apt"].history
     kept = []
     for (package, _, version), stanza in parse_packages(index).items():
-        if package != layout.package_name or version == package_version(layout.version):
+        if package not in layout.package_names or version == package_version(layout.version):
             continue
         filename = stanza_fields(stanza)["Filename"]
         if filename.startswith(f"{ARCHIVE}/"):
@@ -128,7 +141,7 @@ def repository_options(config, existing_packages, history=None):
         component=layout.component,
         suite=layout.suite,
         archs=layout.archs,
-        package_name=layout.package_name,
+        package_names=layout.package_names,
         origin=config.bucket.origin,
         label=config.bucket.label,
         existing_packages=existing_packages,
@@ -141,11 +154,11 @@ def stage(config, repo, existing_packages, history=None):
     check_tools("docker")
     repo.mkdir()
     options = repository_options(config, existing_packages, history)
-    return prepare_repository("apt", config.helper_images.apt, repo, find_debs(config), options)
+    return prepare_repository("apt", config.helper_images.apt, repo, list(find_debs(config)), options)
 
 
 def lock_key(config):
-    return f"{config.deb.repository.prefix}/.publish.lock"
+    return f"{config.repositories['apt'].prefix}/.publish.lock"
 
 
 def plan(context):
@@ -153,13 +166,13 @@ def plan(context):
     layout = Layout(config)
     result = Plan("apt")
     debs = find_debs(config)
-    packages = {f"{layout.pool}/{deb.name}": deb for deb in debs}
-    marker = release_marker_key(layout.prefix, layout.package_name, layout.version)
+    packages = {f"{layout.pool(name)}/{deb.name}": deb for deb, name in debs.items()}
+    markers = release_markers(layout.prefix, layout.package_names, layout.version)
     existing = set(context.bucket.list(layout.prefix))
     gpg_key = signing_key(context, result)
-    history_mode = config.deb.repository.history
+    history_mode = config.repositories["apt"].history
     if history_mode == "github":
-        check_redirect(context, result, f"{layout.prefix}/{ARCHIVE}", debs[0].name)
+        check_redirect(context, result, f"{layout.prefix}/{ARCHIVE}", next(iter(debs)).name)
     published = context.bucket.read_text_optional(f"{layout.prefix}/dists/{layout.suite}/Release")
     if published is not None:
         fields = dict(line.split(": ", 1) for line in published.splitlines() if ": " in line)
@@ -171,8 +184,8 @@ def plan(context):
                     "projects sharing a repository must use the same [bucket] origin and label, "
                     "and changing them makes apt update fail for existing users"
                 )
-    name = f"{layout.package_name} {layout.version}"
-    if result.blockers or not plan_release(context, result, existing, packages, marker, name):
+    name = f"{' '.join(layout.package_names)} {layout.version}"
+    if result.blockers or not plan_release(context, result, existing, packages, markers, name):
         return result
 
     indexes = context.workdir / "existing"
@@ -184,16 +197,9 @@ def plan(context):
     if history_mode:
         history = {arch: history_stanzas(context, layout, index, existing) for arch, index in existing_packages.items()}
     repo = context.workdir / "repo"
-    manifest = stage(config, repo, existing_packages, history)
+    manifest = set(stage(config, repo, existing_packages, history))
     if gpg_key:
-        release = confined_path(repo, f"{layout.prefix}/dists/{layout.suite}/Release")
-        sign_release(release, gpg_key, os.environ.get("GPG_PASSPHRASE"))
-        signer_from_env().verify(release.with_name("Release.gpg"), release)
-        manifest |= export_public_keys(gpg_key, repo, layout.prefix)
-        manifest |= {
-            f"{layout.prefix}/dists/{layout.suite}/Release.gpg",
-            f"{layout.prefix}/dists/{layout.suite}/InRelease",
-        }
+        manifest |= sign_repository(repo, layout, gpg_key)
 
     result.actions += tree_uploads(
         repo,
@@ -204,24 +210,33 @@ def plan(context):
         immutable=lambda key: "pool" in key.parts,
     )
     if history_mode != "bucket":
-        old = sorted(key for key in existing if key.startswith(f"{layout.pool}/") and key.endswith(".deb"))
+        pools = tuple(f"{layout.pool(name)}/" for name in layout.package_names)
+        old = sorted(key for key in existing if key.startswith(pools) and key.endswith(".deb"))
         result.actions += [Delete(key) for key in old if key not in packages]
-    result.actions.append(marker_upload(context, marker, name))
+    result.actions += marker_uploads(context, markers, name)
     return result
 
 
 def serve_repository(config, workdir, port=None):
-    """Serve this release alone, unsigned, for local install tests."""
-    layout = Layout(config)
-    stage(config, workdir / "repo", {})
+    """Serve this release alone for local install tests, signed when GPG_KEY_ID is set."""
+    layout, repo = Layout(config), workdir / "repo"
+    key_id = os.environ.get("GPG_KEY_ID")
+    stage(config, repo, {})
+    run, trust = "docker run --network=host --rm -it", "trusted=yes"
+    if key_id:
+        sign_repository(repo, layout, key_id)
+        # debian images have no curl or wget, so the key is mounted.
+        keyring = f"/etc/apt/keyrings/{config.origin}.asc"
+        run += f" -v {repo / layout.prefix / 'pubkey.asc'}:{keyring}:ro"
+        trust = f"signed-by={keyring}"
     serve(
-        workdir / "repo",
+        repo,
         lambda port: [
-            "docker run --network=host --rm -it debian:bookworm bash",
+            f"{run} debian:stable bash",
             "# inside the container:",
-            f"echo 'deb [trusted=yes] http://localhost:{port}/{layout.prefix} {layout.suite} {layout.component}' \\",
-            f"  > /etc/apt/sources.list.d/{layout.package_name}.list",
-            f"apt update && apt install {layout.package_name}",
+            f"echo 'deb [{trust}] http://localhost:{port}/{layout.prefix} {layout.suite} {layout.component}' \\",
+            f"  > /etc/apt/sources.list.d/{config.origin}.list",
+            f"apt update && apt install {' '.join(layout.package_names)}",
         ],
         port,
     )

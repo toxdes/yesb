@@ -4,8 +4,7 @@ import re
 import shlex
 
 from yesb.checksum import compute_hashes
-from yesb.config import Arch
-from yesb.config.model import pacman_version, AUR_ARCHIVES
+from yesb.config.model import pacman_version
 from yesb.helpers.container import run_isolated
 from yesb.plan import Change, GitPush, Plan
 from yesb.process import check_tools, run
@@ -16,19 +15,14 @@ pkgname={package_name}
 pkgver={version}
 pkgrel=1
 pkgdesc="{description}"
-arch=('x86_64' 'aarch64')
+arch=({archs})
 url="{url}"
 license=('{license}')
 depends=({depends})
 provides=({provides})
 conflicts=({conflicts})
 
-source_x86_64=("{project_id}-${{pkgver}}.tar.gz::{url_amd64}")
-sha256sums_x86_64=('{sha256_amd64}')
-
-source_aarch64=("{project_id}-${{pkgver}}.tar.gz::{url_arm64}")
-sha256sums_aarch64=('{sha256_arm64}')
-
+{sources}
 package() {{
   bsdtar -xf "${{srcdir}}/{project_id}-${{pkgver}}.tar.gz" -C "${{pkgdir}}"
 }}
@@ -81,12 +75,14 @@ def validate_relationships(srcinfo, package_name, required):
             )
 
 
-def release_archives(config):
-    """Return {CARCH: (url, sha256)} for both architectures the recipe declares."""
-    paths = config.output_paths(AUR_ARCHIVES)
+def release_archives(config, owner):
+    """Return {CARCH: (url, sha256)} for each architecture the project builds."""
+    built = [artifact for artifact in config.built() if artifact.package == owner.name and artifact.format == "tar"]
+    paths = config.output_paths(artifact.id for artifact in built)
+    source = owner.aur.package("bin").download_from
     return {
-        arch.rpm: (config.download_url(config.aur.package("bin").download_from, config.artifacts[artifact_id]), compute_hashes(path)[2])
-        for arch, artifact_id, path in zip(Arch, AUR_ARCHIVES, paths, strict=True)
+        artifact.arch.rpm: (config.download_url(source, artifact), compute_hashes(path)[2])
+        for artifact, path in zip(built, paths, strict=True)
     }
 
 
@@ -108,33 +104,34 @@ def recipe(config, package):
     return pkgbuild
 
 
-def binary_recipe(config, archives, maintainer):
-    aur, project = config.aur, config.project
+def binary_recipe(config, owner, archives):
+    aur, project = owner.aur, config.project
     package = aur.package("bin")
     relationships = aur.relationships(pacman_version(project.version), package)
     arrays = {key: " ".join(shlex.quote(value) for value in values) for key, values in relationships.items()}
     if package.provides is None and package.name != aur.canonical:
         arrays["provides"] = f'"{aur.canonical}=${{pkgver}}"'
     return BIN_PKGBUILD_TEMPLATE.format(
-        maintainer=maintainer,
+        maintainer=aur.maintainer,
         package_name=package.name,
         version=pacman_version(project.version),
-        description=project.description or project.name,
+        description=owner.description or project.name,
         url=project.homepage or project.repository or "",
         license=project.license or "custom",
-        project_id=project.id,
+        project_id=owner.name,
         depends=" ".join(f"'{dependency}'" for dependency in package.depends),
         **arrays,
-        url_amd64=archives["x86_64"][0],
-        url_arm64=archives["aarch64"][0],
-        sha256_amd64=archives["x86_64"][1],
-        sha256_arm64=archives["aarch64"][1],
+        archs=" ".join(f"'{arch}'" for arch in archives),
+        sources="\n".join(
+            f'source_{arch}=("{owner.name}-${{pkgver}}.tar.gz::{url}")\nsha256sums_{arch}=(\'{sha256}\')\n'
+            for arch, (url, sha256) in archives.items()
+        ),
     )
 
 
-def package_update(context, package, pkgbuild):
+def package_update(context, aur, package, pkgbuild):
     """Plan one AUR repository update: clone it, render .SRCINFO, compare."""
-    config, aur = context.config, context.config.aur
+    config = context.config
     package_name = package.name
     version = pacman_version(config.project.version)
     checkout = context.workdir / package_name
@@ -154,7 +151,7 @@ def package_update(context, package, pkgbuild):
         same = all((current[name] or "").rstrip() == content.rstrip() for name, content in files.items())
         change = Change.KEEP if same else Change.CHANGE
         old = re.search(r"^\s*pkgver = (\S+)", current[".SRCINFO"] or "", re.MULTILINE)
-        label = f"{package_name} {old.group(1) if old else '(none)'} -> {version}"
+        label = f"{package_name} {version}" if same else f"{package_name} {old.group(1) if old else '(none)'} -> {version}"
     return GitPush(label, checkout, "master", files, f"Release {version}", change, author=aur.maintainer)
 
 
@@ -163,21 +160,21 @@ def lock_key(config):
 
 
 def plan(context):
-    config, aur = context.config, context.config.aur
-    if aur is None:
-        raise RuntimeError("aur: add an [aur] section")
-    maintainer = aur.maintainer
-    if not maintainer:
-        raise RuntimeError("aur.maintainer: required (defaults to project.maintainer)")
+    config = context.config
+    owners = config.having("aur")
+    for owner in owners:
+        if not owner.aur.maintainer:
+            raise RuntimeError(f"packages.{owner.name}.aur.maintainer: required (defaults to project.maintainer)")
     check_tools("git", "ssh", "docker")
     result = Plan("aur")
-    result.actions += [package_update(context, package, pkgbuild) for package, pkgbuild in recipes(config, maintainer)]
+    for owner in owners:
+        result.actions += [package_update(context, owner.aur, package, pkgbuild) for package, pkgbuild in recipes(config, owner)]
     return result
 
 
-def recipes(config, maintainer):
-    """Return (package, PKGBUILD) for every configured AUR package."""
+def recipes(config, owner):
+    """Return (AUR package, PKGBUILD) for every AUR package of owner."""
     return [
-        (package, binary_recipe(config, release_archives(config), maintainer) if package.kind == "bin" else recipe(config, package))
-        for package in config.aur.packages
+        (package, binary_recipe(config, owner, release_archives(config, owner)) if package.kind == "bin" else recipe(config, package))
+        for package in owner.aur.packages
     ]

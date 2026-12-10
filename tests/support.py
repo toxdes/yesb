@@ -1,6 +1,7 @@
 """Temporary projects, an in-memory bucket, and in-memory GitHub releases for tests."""
 
 import hashlib
+import re
 import tempfile
 from pathlib import Path
 
@@ -10,6 +11,20 @@ from yesb.helpers import images
 
 # Test as a release does, with default deb and rpm helper images.
 images.DEFAULT_IMAGES.update(deb="example/apt@sha256:" + "d" * 64, rpm="example/rpm@sha256:" + "e" * 64)
+
+
+PROJECT_KEYS = re.compile(r'^(description = .*\n|long_description = (?:"""(?:.|\n)*?"""|".*")\n)', re.MULTILINE)
+
+
+def with_package(toml):
+    """toml with [packages.example] stage = "example", holding the package keys snippets write under [project]."""
+    if "[packages.example]\n" in toml:
+        return toml
+    head, _, rest = toml.partition("\n[")
+    rest = "\n[" + rest if rest else ""
+    moved = "".join(match.group(1) for match in PROJECT_KEYS.finditer(head))
+    head = PROJECT_KEYS.sub("", head)
+    return f'{head}{rest}\n[packages.example]\nstage = "example"\n{moved}'
 
 
 class Project:
@@ -25,7 +40,7 @@ class Project:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content.encode() if isinstance(content, str) else content)
         (self.root / "release.toml").write_text(
-            f'yesb = "{__version__}"\n\n[project]\nid = "example"\nversion_file = "VERSION"\n' + toml
+            f'yesb = "{__version__}"\n\n[project]\nid = "example"\nversion_file = "VERSION"\n' + with_package(toml)
         )
 
     def config(self):

@@ -2,6 +2,9 @@
 
 import json
 import re
+import tarfile
+import zipfile
+from pathlib import PurePosixPath
 
 from yesb.checksum import compute_hashes
 from yesb.plan import Change, GitPush, Plan
@@ -16,17 +19,55 @@ def formula_class_name(formula):
     return "".join(word[:1].upper() + word[1:] for word in re.findall(r"[a-z0-9]+", formula))
 
 
-def find_archives(config):
+def find_archives(config, package):
     """Return (archive, path) pairs, failing when any archive is missing."""
-    archives = config.homebrew.archives
+    archives = package.homebrew.archives
     return list(zip(archives, config.output_paths(archive.artifact.id for archive in archives), strict=True))
 
 
-def generate_formula(config, archives):
-    homebrew, project = config.homebrew, config.project
+def archive_paths(path):
+    """The files and directories of a zip or tar archive as Homebrew installs from it, or None if it is neither.
+
+    Homebrew enters an archive's only top-level directory, so paths start inside it.
+    """
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    elif tarfile.is_tarfile(path):
+        with tarfile.open(path) as archive:
+            names = archive.getnames()
+    else:
+        return None
+    entries = {PurePosixPath(name).parts for name in names} - {()}
+    entries |= {parts[:end] for parts in entries for end in range(1, len(parts))}
+    if len({parts[0] for parts in entries}) == 1 and any(len(parts) > 1 for parts in entries):
+        entries = {parts[1:] for parts in entries} - {()}
+    return {"/".join(parts) for parts in entries}
+
+
+def missing_from_archives(package, archives):
+    """Blockers for each file the macOS install takes that its archive lacks."""
+    homebrew = package.homebrew
+    wanted = [homebrew.binary, *(asset.source for asset in homebrew.assets)]
+    blockers = []
+    for archive, path in archives:
+        if archive.os != "macos":
+            continue
+        paths = archive_paths(path)
+        if paths is None:
+            blockers.append(f"{path.name}: not a zip or tar archive")
+            continue
+        blockers += [
+            f"{path.name}: has no {source}, which the formula installs" for source in wanted if source not in paths
+        ]
+    return blockers
+
+
+def generate_formula(config, package, archives):
+    homebrew, project = package.homebrew, config.project
     lines = [
         f"class {formula_class_name(homebrew.formula)} < Formula",
-        f"  desc {ruby_string(project.description or project.name)}",
+        f"  desc {ruby_string(package.description or project.name)}",
         f"  homepage {ruby_string(project.homepage or project.repository or '')}",
         f"  version {ruby_string(project.version)}",
     ]
@@ -68,21 +109,27 @@ def lock_key(config):
 
 
 def plan(context):
+    """One push per tap with the formula of every package it serves."""
     config = context.config
-    homebrew = config.homebrew
-    if homebrew is None:
-        raise RuntimeError("homebrew: add a [homebrew] section")
     check_tools("git")
-    formula = generate_formula(config, find_archives(config))
-    tap = context.workdir / "tap"
-    run(["git", "clone", "--quiet", "--branch", homebrew.branch, "--", homebrew.remote, str(tap)])
-    name = f"Formula/{homebrew.formula}.rb"
-    current = tap / name
-    if not current.exists():
-        change = Change.ADD
-    else:
-        change = Change.KEEP if current.read_text() == formula else Change.CHANGE
-    push = GitPush(
-        f"{homebrew.tap}: {name}", tap, homebrew.branch, {name: formula}, f"Release {config.project.version}", change
-    )
-    return Plan("homebrew", [push])
+    taps, blockers = {}, []
+    for package in config.having("homebrew"):
+        homebrew = package.homebrew
+        archives = find_archives(config, package)
+        blockers += missing_from_archives(package, archives)
+        formula = generate_formula(config, package, archives)
+        taps.setdefault((homebrew.tap, homebrew.remote, homebrew.branch), {})[f"Formula/{homebrew.formula}.rb"] = formula
+    if blockers:
+        return Plan("homebrew", blockers=blockers)
+    pushes = []
+    for index, ((name, remote, branch), formulas) in enumerate(taps.items()):
+        tap = context.workdir / f"tap-{index}"
+        run(["git", "clone", "--quiet", "--branch", branch, "--", remote, str(tap)])
+        current = {path: (tap / path).read_text() if (tap / path).exists() else None for path in formulas}
+        if all(text is None for text in current.values()):
+            change = Change.ADD
+        else:
+            change = Change.KEEP if current == formulas else Change.CHANGE
+        label = f"{name}: {', '.join(formulas)}"
+        pushes.append(GitPush(label, tap, branch, formulas, f"Release {config.project.version}", change))
+    return Plan("homebrew", pushes)
