@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from support import MemoryBucket, Project
 
+from yesb.helpers import container
 from yesb.package import PORTABLE_REQUIRES
 from yesb.plan import Context, Delete
 from yesb.publish import rpm as rpm_publisher
@@ -232,6 +233,22 @@ def staged_repository(config, repo, existing_package_keys, existing_metadata, hi
         (repo / key).parent.mkdir(parents=True, exist_ok=True)
         (repo / key).write_text(content)
     return frozenset(files)
+
+
+class HelperInputTests(unittest.TestCase):
+    def test_helper_sees_the_package_file_time(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        package = Path(directory.name) / "example-1.0.0-1.x86_64.rpm"
+        package.write_bytes(b"rpm")
+        os.utime(package, (1700000000, 1700000000))
+        with (
+            patch.object(container, "require_helper_code"),
+            patch.object(container, "exchange"),
+            container._run_helper("rpm", "example/helper@sha256:" + "a" * 64, [package], {}) as (outputs, _),
+        ):
+            seen = (outputs.parent / "input/packages" / package.name).stat().st_mtime
+        self.assertEqual(seen, 1700000000)
 
 
 class RpmPlanTests(unittest.TestCase):

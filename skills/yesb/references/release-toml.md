@@ -435,7 +435,7 @@ generated recipe has:
 
 ```sh
 provides=("<app_name>=${pkgver}")
-conflicts=('<app_name>')
+conflicts=(<app_name>)
 ```
 
 Write the same lines in your `-git` recipe, with double quotes so `${pkgver}`

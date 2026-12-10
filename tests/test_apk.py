@@ -1,6 +1,9 @@
+import contextlib
 import hashlib
+import http.server
 import io
 import os
+import re
 import struct
 import subprocess
 import tarfile
@@ -151,6 +154,26 @@ class ApkTests(unittest.TestCase):
         for toml, version, message in cases:
             with self.subTest(message), self.assertRaisesRegex(ConfigError, message.replace("[", r"\[")):
                 Project(self, toml, version=version).config()
+
+    def test_serve_prints_urls_on_the_address_it_listens_on(self):
+        config, _ = self.build(Project(self, APK_PROJECT))
+        servers = []
+
+        def stop(server):
+            servers.append(server)
+            raise KeyboardInterrupt
+
+        with (
+            patch.object(http.server.HTTPServer, "serve_forever", stop),
+            patch.object(http.server.HTTPServer, "shutdown", lambda server: None),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            publisher.serve_repository(config, self.tmp / "serve")
+        servers[0].server_close()
+        host, port = servers[0].server_address
+        urls = re.findall(r"http://[^/ ]+", out.getvalue())
+        self.assertGreater(len(urls), 2)
+        self.assertEqual(set(urls), {f"http://{host}:{port}"})
 
     def test_install_script_adds_the_repository_and_its_key(self):
         config = Project(self, APK_PROJECT + "\n[packages.example.install_script]\n").config()

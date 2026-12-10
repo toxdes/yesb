@@ -13,6 +13,7 @@ from yesb.paths import confined_path
 from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
+    HOST,
     archived,
     check_redirect,
     marker_uploads,
@@ -252,7 +253,7 @@ def serve_repository(config, workdir, port=None):
         sign_repository(workdir / "repo", prefix, key_id)
 
     def repo_lines(port):
-        url = f"http://localhost:{port}/{prefix}"
+        url = f"http://{HOST}:{port}/{prefix}"
         check = ["gpgcheck=1", "repo_gpgcheck=1", f"gpgkey={url}/pubkey.asc"] if key_id else ["gpgcheck=0"]
         return [f"[{config.origin}]", f"baseurl={url}", *check, "enabled=1"]
 

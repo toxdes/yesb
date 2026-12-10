@@ -254,7 +254,8 @@ def _run_helper(operation, image, packages, options, *, existing_metadata=None, 
             if package.name in names:
                 raise RuntimeError("duplicate helper package filename")
             names.append(package.name)
-            shutil.copyfile(package, package_dir / package.name)
+            # createrepo indexes the file time, so keep it for the same index from plan and publish.
+            shutil.copy2(package, package_dir / package.name)
         policy = RpmSigningPolicy(list(package_dir.iterdir())) if operation == "sign" else None
         options = dict(options)
         if existing_metadata is not None:

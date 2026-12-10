@@ -103,21 +103,25 @@ def check_redirect(context, plan, path, file):
         plan.blockers.append(f"history = github needs a redirect from {base}* to {target}* (checked {probe})")
 
 
+# An address, not "localhost": busybox wget tries only ::1 for localhost.
+HOST = "127.0.0.1"
+
+
 def bind(port, handler):
-    """An HTTP server on localhost: port, or the first free port from 8080 when port is None."""
+    """An HTTP server on HOST: port, or the first free port from 8080 when port is None."""
     for candidate in [port] if port is not None else range(8080, 8180):
         try:
-            return http.server.HTTPServer(("127.0.0.1", candidate), handler)
+            return http.server.HTTPServer((HOST, candidate), handler)
         except OSError:
             continue
     raise RuntimeError(f"port {port} is in use; pass another --port" if port else "no free port in 8080-8179; pass --port")
 
 
 def serve(directory, instructions, port=None):
-    """Serve a staged repository on localhost until interrupted."""
+    """Serve a staged repository on HOST until interrupted."""
     server = bind(port, functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory)))
     port = server.server_port
-    print(f"serving http://localhost:{port}/ until Ctrl+C; test with:")
+    print(f"serving http://{HOST}:{port}/ until Ctrl+C; test with:")
     for line in instructions(port):
         print(f"  {line}")
     sys.stdout.flush()

@@ -11,6 +11,7 @@ from yesb.paths import confined_path
 from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
+    HOST,
     archived,
     check_redirect,
     marker_uploads,
@@ -234,7 +235,7 @@ def serve_repository(config, workdir, port=None):
         lambda port: [
             f"{run} debian:stable bash",
             "# inside the container:",
-            f"echo 'deb [{trust}] http://localhost:{port}/{layout.prefix} {layout.suite} {layout.component}' \\",
+            f"echo 'deb [{trust}] http://{HOST}:{port}/{layout.prefix} {layout.suite} {layout.component}' \\",
             f"  > /etc/apt/sources.list.d/{config.origin}.list",
             f"apt update && apt install {' '.join(layout.package_names)}",
         ],

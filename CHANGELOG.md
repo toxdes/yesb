@@ -76,7 +76,8 @@ Other changes:
 ### Fixed
 
 - `plan` and `publish` of an RPM repository crashed with `'frozenset' object has no attribute 'add'`.
-- `yesb serve` listens on localhost only.
+- `yesb serve` listens on 127.0.0.1 only, and its commands use that
+  address. Alpine's `wget` resolved `localhost` to `::1` and failed.
 - A signing key created after the release commit failed to sign RPMs.
   Signatures now take the later of the two times.
 - AppImages bundle the libraries of every ELF file in the stage, such as
@@ -91,6 +92,8 @@ Other changes:
 - `yesb serve rpm` printed a heredoc that broke when pasted. It now prints
   one `printf` line. `yesb serve apt` uses `debian:stable`.
 - `plan aur` showed unchanged packages as `0.3.1 -> 0.3.1`.
+- `plan rpm` listed different index file names than `publish rpm` then
+  uploaded, because the helper got a new copy time for each RPM.
 - `[aur.bin]` required amd64 and arm64 archives even when `[build] platforms`
   had one. The recipe now lists the built architectures only.
 - A missing `[artifacts.<name>]` file without a `source` said

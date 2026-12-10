@@ -103,12 +103,10 @@ Pick the task:
    yesb serve apt            # prints the docker commands for an install test
    ```
 
-   `serve` reads the repository when it starts. Restart it after a publish.
+   `serve` stages the current `dist/` release alone, so it cannot test
+   `history` or earlier versions. Restart it after `yesb build`.
    With `GPG_KEY_ID` set, it signs the repository, so the install test checks
    signatures.
-
-   ```sh
-   ```
 
 7. With GitHub, run `yesb ci init`. It writes a workflow and lists the
    secrets to set: `gh secret set NAME < FILE`. The workflow runs on pushed
@@ -176,7 +174,9 @@ without their approval.
 
 1. Record the old build's file list and package contents.
 2. `git rm yesb`, then add `yesb = "<version>"` to `release.toml`. If yesb
-   was the only submodule, also `git rm -f .gitmodules`.
+   was the only submodule, also `git rm -f .gitmodules`. Remove what still
+   uses it: imports in tests and scripts, and `.dockerignore` lines such as
+   `!yesb/`.
 3. Fix each key `yesb check` reports. The Breaking section of
    [yesb's CHANGELOG](https://github.com/toxdes/yesb/blob/main/CHANGELOG.md)
    lists every change. The submodule also built some things without a
@@ -194,7 +194,10 @@ without their approval.
    onto the project root. Set file modes in an earlier stage with
    `install -Dm`. `COPY --chmod` also sets the mode of the directories it creates. Debs
    leave out `/usr/share/licenses`, so install extra license files to
-   `/usr/share/doc/<package>/`.
+   `/usr/share/doc/<package>/`. If the packaging stage also made files to
+   download, such as binaries for other platforms, make them before
+   `yesb build` in a script or another Dockerfile target, outside `dist/`,
+   and name each in `[artifacts.<name>] source`.
 5. List every file the old setup uploaded in `[bucket] artifacts` or
    `[github] artifacts`. An empty list uploads nothing. `yesb build`
    replaces `dist/`. `source` copies a file that exists before the build.
@@ -205,7 +208,10 @@ without their approval.
    `yesb publish <target>`, `--dry-run` is `yesb plan`, `--serve` is
    `yesb serve apt`. Drop `cf_purge_cache.py`. Update docs, Makefiles, and
    links that name the old scripts or file names. Delete Makefile steps that
-   copied files after the old build.
+   copied files after the old build. If a workflow already publishes
+   releases, replace it with `yesb ci init --force`, or keep it and remove
+   from `release.toml` the targets it publishes, such as `[github]`, so
+   nothing publishes twice.
 7. Run `yesb lint` and fix each finding. Common ones: set
    `long_description` (lines under 80 characters) and `license_file`, add
    the libc package to the deb `depends`, and drop library entries from the

@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from yesb import apk
 from yesb.config.model import apk_version
 from yesb.plan import Delete, Plan, tree_uploads
-from yesb.publish.repository import marker_uploads, plan_release, release_markers, serve
+from yesb.publish.repository import HOST, marker_uploads, plan_release, release_markers, serve
 from yesb.storage import IMMUTABLE
 
 INDEX = "APKINDEX.tar.gz"
@@ -168,7 +168,7 @@ def serve_repository(config, workdir, port=None):
     signer = apk.signer_from_env(config.origin)
     stage(config, workdir / "repo", find_packages(config), {}, signer)
     trust = (
-        [f"wget -O /etc/apk/keys/{signer.name} http://localhost:{{port}}/{prefix}/{signer.name}"]
+        [f"wget -O /etc/apk/keys/{signer.name} http://{HOST}:{{port}}/{prefix}/{signer.name}"]
         if signer
         else []
     )
@@ -179,7 +179,7 @@ def serve_repository(config, workdir, port=None):
             "docker run --network=host --rm -it alpine:latest sh",
             "# inside the container:",
             *(line.format(port=port) for line in trust),
-            f"apk add{allow} --repository http://localhost:{port}/{prefix} {' '.join(names)}",
+            f"apk add{allow} --repository http://{HOST}:{port}/{prefix} {' '.join(names)}",
         ],
         port,
     )
