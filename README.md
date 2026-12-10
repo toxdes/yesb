@@ -7,7 +7,7 @@ Homebrew, and Docker registries.
 ## Quick start
 
 ```sh
-uvx yesb@0.2.0 init                    # asks a few questions, writes release.toml
+uvx yesb@0.3.0 init                    # asks a few questions, writes release.toml
 ```
 
 `yesb init --yes` takes answers from flags, for scripts and agents. Ctrl-C
@@ -17,7 +17,7 @@ defaults, and replacing it needs a yes or `--force`.
 A written `release.toml`:
 
 ```toml
-yesb = "0.2.0"
+yesb = "0.3.0"
 
 [project]
 id = "<app_name>"
@@ -156,7 +156,7 @@ To use your own image, build it from the same yesb version and set it in
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 --push \
-    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:0.2.0 .
+    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:0.3.0 .
 ```
 
 The same applies to `rpm-helper` and `aur-helper`. yesb refuses an apt or rpm
@@ -167,7 +167,7 @@ image whose helper code differs from its own.
 | Variable | Used by |
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `bucket`, `apt`, `rpm`, `apk` |
-| `AWS_DEFAULT_REGION` | storage region, default `auto` |
+| `AWS_REGION` | storage region: required for AWS S3; unset for R2 (`auto`) |
 | `AWS_PROFILE` | instead of the key variables |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (RPMs), `apt`, `rpm` |
 | `APK_PRIVATE_KEY_FILE` | `build` (apks), `apk` |

@@ -3,7 +3,7 @@
 The first line pins yesb. Any other version refuses to run.
 
 ```toml
-yesb = "0.2.0"
+yesb = "0.3.0"
 ```
 
 A `release.toml` reads in three blocks: what yesb builds, where files are
