@@ -165,6 +165,7 @@ without their approval.
 | Variable | Used by |
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | `bucket`, `apt`, `rpm`, `apk` |
+| `AWS_REGION` | required for AWS S3; unset for R2 |
 | `GPG_KEY_ID`, `GPG_PASSPHRASE` | `build` (signs RPMs), `apt`, `rpm` |
 | `APK_PRIVATE_KEY_FILE` | `build` (signs apks), `apk` |
 | `GH_TOKEN` or `GITHUB_TOKEN` | `github` |

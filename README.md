@@ -68,6 +68,7 @@ Release:
 yesb check
 yesb build                             # writes dist/
 yesb lint
+yesb serve apt                         # prints docker commands for an install test
 yesb --env .env plan --all             # exit 0: no changes, 2: changes, 1: blocked
 yesb --env .env publish --all
 ```
@@ -144,7 +145,8 @@ yesb ci init                           # writes .github/workflows/release.yml
 ```
 
 It prints the secrets to set. If your release makes files after `yesb build`,
-add that step to the workflow after `build`.
+add that step to the workflow between `build` and `lint`. To read secrets from
+a GitHub environment, add `environment: <name>` to the `release` job.
 
 ## Helper images
 

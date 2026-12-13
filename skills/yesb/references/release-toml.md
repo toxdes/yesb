@@ -161,6 +161,9 @@ icon = "/usr/share/icons/hicolor/256x256/apps/<app_name>.png"
 desktop = "/usr/share/applications/<app_name>.desktop"
 ```
 
+Docker's arm64 emulation cannot start an aarch64 AppImage: it fails with
+`Exec format error`. Test it on an arm64 machine.
+
 ## Debian and RPM
 
 ```toml
@@ -313,6 +316,9 @@ history = "bucket"              # optional; "github" is not supported
 A repository serves every package with its format, and one publish adds them
 all. Several projects can publish into one repository. They must set the same
 `[bucket]` `origin` and `label`, or `yesb plan` blocks.
+
+`yesb publish rpm` keeps the current and previous `repodata/` index sets and
+deletes older ones, so clients with a cached index still resolve.
 
 Each repository holds the signing key as `pubkey.asc` and `pubkey.gpg`, with
 the same armored contents. The RPM repository also holds `<origin>.repo`:
