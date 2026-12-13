@@ -3,14 +3,10 @@ yesb = "0.2.0"
 [project]
 id = "hello"
 version_file = "VERSION"
-description = "Greeting daemon"
 maintainer = "Yesb Fixtures <fixtures@example.com>"
 homepage = "https://example.com/hello"
 license = "MIT"
 license_file = "LICENSE"
-long_description = """
-Hello runs as its own system user and writes a greeting.
-It ships a systemd unit, a configuration file, and a manual page."""
 
 [build]
 platforms = ["linux/amd64"]
@@ -20,10 +16,17 @@ tool = "rpmlint"
 tag = "tmpfile-not-in-filelist"
 reason = "systemd-tmpfiles creates /var/lib/hello on install"
 
-[deb]
+[packages.hello]
+description = "Greeting daemon"
+long_description = """
+Hello runs as its own system user and writes a greeting.
+It ships a systemd unit, a configuration file, and a manual page."""
+stage = "hello"
+
+[packages.hello.deb]
 depends = ["libc6"]
 
-[deb.scripts]
+[packages.hello.deb.scripts]
 postinst = "packaging/postinst"
 
-[rpm]
+[packages.hello.rpm]

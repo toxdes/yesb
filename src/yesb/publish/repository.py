@@ -1,7 +1,9 @@
 """Steps shared by the APT and RPM repository publishers."""
 
+import functools
 import http.server
 import os
+import sys
 import urllib.error
 import urllib.request
 
@@ -31,14 +33,14 @@ def export_public_keys(key_id, repo, prefix):
     return {f"{prefix}/{name}" for name in PUBLIC_KEYS}
 
 
-def release_marker_key(prefix, package_name, version):
-    """Return the permanent marker key for a published package version."""
-    return f"{prefix}/.published/{package_name}/{version}.published"
+def release_markers(prefix, package_names, version):
+    """The permanent marker keys of a published version, one per package."""
+    return [f"{prefix}/.published/{name}/{version}.published" for name in package_names]
 
 
-def release_state(existing, package_keys, marker_key):
+def release_state(existing, package_keys, marker_keys):
     """Return "new" or "published", or the keys of a partially published release."""
-    release = {*package_keys, marker_key}
+    release = {*package_keys, *marker_keys}
     present = release & set(existing)
     if not present:
         return "new"
@@ -47,26 +49,26 @@ def release_state(existing, package_keys, marker_key):
     return sorted(present)
 
 
-def plan_release(context, plan, existing, packages, marker_key, name):
+def plan_release(context, plan, existing, packages, markers, name):
     """Record an already published or partial release; return whether to stage a new one.
 
     packages maps each package key to its local file.
     """
-    state = release_state(existing, packages, marker_key)
+    state = release_state(existing, packages, markers)
     if state == "new":
         return True
     if state == "published":
         plan.actions += [Upload(key, path, Change.KEEP) for key, path in packages.items()]
-        plan.actions.append(Upload(marker_key, context.workdir / "marker", Change.KEEP))
+        plan.actions += [Upload(marker, context.workdir / "marker", Change.KEEP) for marker in markers]
     else:
         plan.blockers.append(f"{name} is partially published; present: {' '.join(state)}")
     return False
 
 
-def marker_upload(context, marker_key, name):
+def marker_uploads(context, markers, name):
     path = context.workdir / "marker"
     path.write_text(f"{name}\n")
-    return Upload(marker_key, path, Change.ADD, {"ContentType": "text/plain", "CacheControl": IMMUTABLE})
+    return [Upload(marker, path, Change.ADD, {"ContentType": "text/plain", "CacheControl": IMMUTABLE}) for marker in markers]
 
 
 def archived(context, version, file, sha256):
@@ -101,13 +103,28 @@ def check_redirect(context, plan, path, file):
         plan.blockers.append(f"history = github needs a redirect from {base}* to {target}* (checked {probe})")
 
 
-def serve(directory, instructions, port=8080):
-    """Serve a staged repository until interrupted."""
-    os.chdir(directory)
-    print(f"serving http://0.0.0.0:{port}/ until Ctrl+C; test with:")
+# An address, not "localhost": busybox wget tries only ::1 for localhost.
+HOST = "127.0.0.1"
+
+
+def bind(port, handler):
+    """An HTTP server on HOST: port, or the first free port from 8080 when port is None."""
+    for candidate in [port] if port is not None else range(8080, 8180):
+        try:
+            return http.server.HTTPServer((HOST, candidate), handler)
+        except OSError:
+            continue
+    raise RuntimeError(f"port {port} is in use; pass another --port" if port else "no free port in 8080-8179; pass --port")
+
+
+def serve(directory, instructions, port=None):
+    """Serve a staged repository on HOST until interrupted."""
+    server = bind(port, functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory)))
+    port = server.server_port
+    print(f"serving http://{HOST}:{port}/ until Ctrl+C; test with:")
     for line in instructions(port):
         print(f"  {line}")
-    server = http.server.HTTPServer(("0.0.0.0", port), http.server.SimpleHTTPRequestHandler)
+    sys.stdout.flush()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

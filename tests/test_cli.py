@@ -105,13 +105,13 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64"]
 
-[deb]
+[packages.example.deb]
 
 [bucket]
 url = "https://packages.example.com"
 origin = "repo_origin"
 
-[deb.repository]
+[repositories.apt]
 from = "bucket"
 suite = "main"
 
@@ -154,18 +154,18 @@ license = "MIT"
 [build]
 platforms = ["linux/arm64", "linux/amd64"]
 
-[rpm]
+[packages.example.rpm]
 
-[apk]
+[packages.example.apk]
 
 [bucket]
 url = "https://packages.example.com"
 origin = "example"
 
-[rpm.repository]
+[repositories.rpm]
 from = "bucket"
 
-[apk.repository]
+[repositories.apk]
 from = "bucket"
 """
 

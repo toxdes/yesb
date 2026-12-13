@@ -51,12 +51,10 @@ class Project:
     id: str
     name: str
     version: str
-    description: str | None
     maintainer: str | None
     homepage: str | None
     repository: str | None
     license: str | None
-    long_description: str | None
     license_file: Path | None
 
 
@@ -83,17 +81,12 @@ class LintOverride:
 
 @dataclass(frozen=True)
 class AppImage:
-    """Installed paths the AppImage runs and shows."""
+    """The Dockerfile stage that builds the AppImage, and the installed paths it runs and shows."""
 
+    stage: str
     binary: PurePosixPath
     icon: PurePosixPath | None
     desktop: PurePosixPath | None
-
-
-@dataclass(frozen=True)
-class Package:
-    lint_overrides: tuple[LintOverride, ...]
-    appimage: AppImage | None
 
 
 # release.toml relationship keys and the deb control fields or RPM tags they set.
@@ -154,32 +147,26 @@ class ApkRepository:
 
 @dataclass(frozen=True)
 class Deb:
-    package_name: str
     relations: Mapping[str, tuple[str, ...]]
     scripts: Mapping[str, Path]
     section: str
     priority: str
-    repository: AptRepository | None
 
 
 @dataclass(frozen=True)
 class Rpm:
-    package_name: str
     release: str
     relations: Mapping[str, tuple[str, ...]]
     scripts: Mapping[str, Path]
-    repository: RpmRepository | None
 
 
 @dataclass(frozen=True)
 class Apk:
-    """[apk]: an Alpine package from stage, or the last stage, which must not need glibc."""
+    """An Alpine package from stage, else the package's stage, which must not need glibc."""
 
-    package_name: str
     release: str
     stage: str | None
     depends: tuple[str, ...]
-    repository: ApkRepository | None
 
 
 @dataclass(frozen=True)
@@ -207,6 +194,7 @@ class Artifact:
     source: Path | None = None
     format: str | None = None
     arch: Arch | None = None
+    package: str | None = None
 
 
 @dataclass(frozen=True)
@@ -358,7 +346,30 @@ class Docker:
     args: Mapping[str, str]
 
 
-AUR_ARCHIVES = tuple(f"archive.{arch.deb}" for arch in Arch)
+# Repository targets and the package format each serves.
+REPOSITORY_FORMATS = {"apt": "deb", "rpm": "rpm", "apk": "apk"}
+
+
+@dataclass(frozen=True)
+class Package:
+    """[packages.<name>]: one installable package, its files from a Dockerfile stage."""
+
+    name: str
+    description: str | None
+    long_description: str | None
+    stage: str
+    deb: Deb | None
+    rpm: Rpm | None
+    apk: Apk | None
+    archive: bool
+    appimage: AppImage | None
+    aur: Aur | None
+    homebrew: Homebrew | None
+    install_script: InstallScript | None
+
+    def section(self, name):
+        """The deb, rpm, or apk section, by format name."""
+        return {"deb": self.deb, "rpm": self.rpm, "apk": self.apk}[name]
 
 
 @dataclass(frozen=True)
@@ -366,23 +377,22 @@ class Config:
     root: Path
     project: Project
     build: Build
-    package: Package
-    deb: Deb | None
-    rpm: Rpm | None
-    apk: Apk | None
+    packages: Mapping[str, Package]
+    repositories: Mapping[str, AptRepository | RpmRepository | ApkRepository]
+    lint_overrides: tuple[LintOverride, ...]
     artifacts: Mapping[str, Artifact]
     bucket: Bucket | None
     github: GitHub | None
     helper_images: HelperImages
-    aur: Aur | None
-    homebrew: Homebrew | None
     docker: Docker | None
-    install_script: InstallScript | None
 
-    def repositories(self):
-        """(target name, package section, repository) for each configured repository."""
-        sections = (("apt", self.deb), ("rpm", self.rpm), ("apk", self.apk))
-        return [(name, section, section.repository) for name, section in sections if section and section.repository]
+    def having(self, attribute):
+        """Packages that declare a section, such as "deb" or "aur", in file order."""
+        return [package for package in self.packages.values() if getattr(package, attribute)]
+
+    def repository_packages(self, target):
+        """Packages a repository target serves: those with its format."""
+        return self.having(REPOSITORY_FORMATS[target])
 
     @property
     def origin(self):
@@ -403,8 +413,14 @@ class Config:
 
     def output_paths(self, ids):
         """Paths of artifacts in the build output; fail when any is missing."""
-        paths = [self.build.output_dir / self.artifacts[artifact_id].file for artifact_id in ids]
-        missing = [path.name for path in paths if not path.is_file()]
-        if missing:
-            raise RuntimeError(f"missing from {self.build.output_dir}: {', '.join(missing)}; run yesb build")
+        artifacts = [self.artifacts[artifact_id] for artifact_id in ids]
+        paths = [self.build.output_dir / artifact.file for artifact in artifacts]
+        missing = [artifact for artifact, path in zip(artifacts, paths) if not path.is_file()]
+        built = [artifact.file for artifact in missing if artifact.format or artifact.source]
+        placed = [artifact.file for artifact in missing if not (artifact.format or artifact.source)]
+        hints = [f"{', '.join(built)}; run yesb build"] if built else []
+        if placed:
+            hints.append(f"{', '.join(placed)}; yesb build does not make files without a source: copy them there after it")
+        if hints:
+            raise RuntimeError(f"missing from {self.build.output_dir}: {'; '.join(hints)}")
         return paths

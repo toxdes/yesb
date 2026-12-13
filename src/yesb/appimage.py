@@ -54,6 +54,34 @@ def installed(path):
     return source
 
 
+def elf_files(root):
+    """Every ELF file under root: the binary, its helpers, and plugins it loads at run time."""
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as stream:
+                if stream.read(4) == b"\x7fELF":
+                    yield path
+
+
+def linked_libraries(files):
+    """The libraries outside /build that the files load, less SYSTEM_LIBRARIES."""
+    libraries = set()
+    for path in files:
+        # ldd fails on static binaries, which load nothing.
+        linked = subprocess.run(["ldd", str(path)], capture_output=True, text=True, check=False)
+        for line in linked.stdout.splitlines():
+            parts = line.split()
+            if "=>" not in parts:
+                continue
+            library = Path(parts[parts.index("=>") + 1])
+            if (
+                library.is_absolute() and library.exists() and not library.is_relative_to(TREE)
+                and not library.name.startswith(SYSTEM_LIBRARIES)
+            ):
+                libraries.add(library)
+    return sorted(libraries)
+
+
 def build(spec, name, staging):
     appdir = staging / "AppDir"
     shutil.copytree(TREE, appdir, symlinks=True)
@@ -68,14 +96,9 @@ def build(spec, name, staging):
         desktop = installed(spec["desktop"])
         shutil.copy2(desktop, appdir / desktop.name)
 
-    linked = subprocess.run(["ldd", str(installed(spec["binary"]))], capture_output=True, text=True, check=True)
-    for line in linked.stdout.splitlines():
-        parts = line.split()
-        if "=>" not in parts:
-            continue
-        library = Path(parts[parts.index("=>") + 1])
-        if library.is_absolute() and library.exists() and not library.name.startswith(SYSTEM_LIBRARIES):
-            shutil.copy2(library, appdir / "usr/lib")
+    installed(spec["binary"])
+    for library in linked_libraries(elf_files(TREE)):
+        shutil.copy2(library, appdir / "usr/lib")
 
     schemas = Path("/usr/share/glib-2.0/schemas")
     if schemas.exists():

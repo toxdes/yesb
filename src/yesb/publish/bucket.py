@@ -1,7 +1,6 @@
 """Upload [bucket] artifacts below its prefix as downloads."""
 
 from yesb.checksum import compute_hashes
-from yesb.config.model import INSTALL_SCRIPT
 from yesb.plan import Change, Plan, Upload
 from yesb.storage import IMMUTABLE
 
@@ -67,9 +66,9 @@ def plan(context):
         raise RuntimeError("bucket: add artifacts = [...] to [bucket]")
     result = Plan("bucket")
     prefix = config.bucket.prefix
-    files = [artifact_id for artifact_id in config.bucket.artifacts if artifact_id != INSTALL_SCRIPT]
+    scripts = [artifact_id for artifact_id in config.bucket.artifacts if config.artifacts[artifact_id].format == "install"]
+    files = [artifact_id for artifact_id in config.bucket.artifacts if artifact_id not in scripts]
     artifact_uploads(context, result, prefix, config.output_paths(files))
-    if INSTALL_SCRIPT in config.bucket.artifacts:
-        result.actions.append(script_upload(context, prefix, *config.output_paths([INSTALL_SCRIPT])))
+    result.actions += [script_upload(context, prefix, path) for path in config.output_paths(scripts)]
     result.actions.append(latest_upload(context, prefix))
     return result

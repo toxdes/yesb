@@ -1,6 +1,7 @@
 import gzip
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,9 +12,11 @@ from unittest.mock import patch
 
 from support import MemoryBucket, Project
 
-from yesb.plan import Context
+from yesb.helpers import container
+from yesb.package import PORTABLE_REQUIRES
+from yesb.plan import Context, Delete
 from yesb.publish import rpm as rpm_publisher
-from yesb.publish.rpm import load_existing_metadata
+from yesb.publish.rpm import find_rpms, load_existing_metadata
 from yesb.repo.rpm import COMMON, RPMMD, build_repo, metadata_records, retained_rpm_paths, validate_package_locations
 
 
@@ -25,6 +28,22 @@ class RecordingBucket(MemoryBucket):
     def download_optional(self, key, path):
         self.downloads.append(key)
         return super().download_optional(key, path)
+
+
+class PortableRequiresTests(unittest.TestCase):
+    def test_rpms_keep_sonames_and_glibc_versions_only(self):
+        # rpmbuild matches __requires_exclude as a POSIX extended regex; this one is also valid Python.
+        exclude = re.compile(PORTABLE_REQUIRES.split(" ", 2)[2])
+        requires = [
+            "libc.so.6()(64bit)",
+            "libc.so.6(GLIBC_2.34)(64bit)",
+            "libcurl.so.4()(64bit)",
+            "libcurl.so.4(CURL_OPENSSL_4)(64bit)",
+            "libjson-glib-1.0.so.0(libjson-glib-1.0.so.0)(64bit)",
+            "rtld(GNU_HASH)",
+        ]
+        kept = [require for require in requires if not exclude.search(require)]
+        self.assertEqual(kept, ["libc.so.6()(64bit)", "libc.so.6(GLIBC_2.34)(64bit)", "libcurl.so.4()(64bit)", "rtld(GNU_HASH)"])
 
 
 class RpmMetadataTests(unittest.TestCase):
@@ -67,7 +86,7 @@ class RpmMetadataTests(unittest.TestCase):
     def test_only_exact_package_names_are_retired(self):
         keys = ["rpm/app-1.0-1.x86_64.rpm", "rpm/app-helper-1.0-1.x86_64.rpm", "rpm/other-2.0-1.aarch64.rpm"]
         self.assertEqual(
-            retained_rpm_paths("rpm", keys, "app"),
+            retained_rpm_paths("rpm", keys, ["app"]),
             [
                 "app-helper-1.0-1.x86_64.rpm",
                 "other-2.0-1.aarch64.rpm",
@@ -75,7 +94,7 @@ class RpmMetadataTests(unittest.TestCase):
         )
         for key in ("rpm/../escaped-1-1.noarch.rpm", "other/app-1-1.noarch.rpm", "rpm/app\nother-1-1.noarch.rpm"):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
-                retained_rpm_paths("rpm", [key], "app")
+                retained_rpm_paths("rpm", [key], ["app"])
 
     def test_metadata_locations_must_stay_inside_repodata(self):
         for href in ("../outside", "https://example.org/primary", "/repodata/primary", "repodata/subdir/primary"):
@@ -137,7 +156,7 @@ echo fixture > %{{buildroot}}/usr/share/{name}/fixture
     def test_shared_repository_update_needs_no_old_rpm_payloads(self):
         packages = [self.rpm("app", "1.0"), self.rpm("app-helper", "1.0"), self.rpm("other", "2.0")]
         old = self.root / "old"
-        build_repo(old, packages, "rpm", "app")
+        build_repo(old, packages, "rpm", ["app"])
         original = self.primary(old / "rpm")
         files = {
             str(path.relative_to(old)): path.read_bytes() for path in (old / "rpm/repodata").iterdir() if path.is_file()
@@ -149,7 +168,7 @@ echo fixture > %{{buildroot}}/usr/share/{name}/fixture
         self.assertEqual(len(bucket.downloads), 4)
         current = self.rpm("app", "3.0")
         output = self.root / "new"
-        build_repo(output, [current], "rpm", "app", existing_metadata=cache, existing_package_keys=keys)
+        build_repo(output, [current], "rpm", ["app"], existing_metadata=cache, existing_package_keys=keys)
         actual = self.primary(output / "rpm")
         self.assertEqual(actual["app"][0], "3.0")
         self.assertEqual(actual["other"], original["other"])
@@ -167,13 +186,13 @@ license = "MIT"
 [build]
 platforms = ["linux/amd64"]
 
-[rpm]
+[packages.example.rpm]
 
 [bucket]
 url = "https://packages.example.com"
 origin = "example"
 
-[rpm.repository]
+[repositories.rpm]
 from = "bucket"
 """
 
@@ -194,7 +213,7 @@ class RpmSigningTests(unittest.TestCase):
         os.environ["GPG_KEY_ID"] = "t@example.com"
         project = Project(self, RPM_PROJECT)
         config = project.config()
-        name = config.artifacts["rpm.amd64"].file
+        name = config.artifacts["example.rpm.amd64"].file
         (project.root / "dist").mkdir()
         (project.root / "dist" / name).write_bytes(b"unsigned")
         workdir = tempfile.TemporaryDirectory()
@@ -204,6 +223,72 @@ class RpmSigningTests(unittest.TestCase):
 
         self.assertEqual(plan.blockers, [f"{name}: not signed by GPG_KEY_ID; run yesb build with it set"])
         self.assertEqual(plan.actions, [])
+
+
+
+def staged_repository(config, repo, existing_package_keys, existing_metadata, history=()):
+    """The rpm helper's result: a staged tree and its manifest, a frozenset as validate_output returns."""
+    files = {"rpm/repodata/repomd.xml": "repomd", **{f"rpm/{path.name}": "rpm" for path in find_rpms(config)}}
+    for key, content in files.items():
+        (repo / key).parent.mkdir(parents=True, exist_ok=True)
+        (repo / key).write_text(content)
+    return frozenset(files)
+
+
+class HelperInputTests(unittest.TestCase):
+    def test_helper_sees_the_package_file_time(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        package = Path(directory.name) / "example-1.0.0-1.x86_64.rpm"
+        package.write_bytes(b"rpm")
+        os.utime(package, (1700000000, 1700000000))
+        with (
+            patch.object(container, "require_helper_code"),
+            patch.object(container, "exchange"),
+            container._run_helper("rpm", "example/helper@sha256:" + "a" * 64, [package], {}) as (outputs, _),
+        ):
+            seen = (outputs.parent / "input/packages" / package.name).stat().st_mtime
+        self.assertEqual(seen, 1700000000)
+
+
+class RpmPlanTests(unittest.TestCase):
+    def test_uploads_the_helper_tree_and_the_repo_file(self):
+        project = Project(self, RPM_PROJECT)
+        config = project.config()
+        (project.root / "dist").mkdir()
+        (project.root / "dist" / config.artifacts["example.rpm.amd64"].file).write_bytes(b"rpm")
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+
+        with patch.dict(os.environ, {"GPG_KEY_ID": ""}), patch.object(rpm_publisher, "stage", staged_repository):
+            plan = rpm_publisher.plan(Context(config, workdir.name, allow_unsigned=True, bucket=MemoryBucket()))
+
+        keys = {action.key for action in plan.actions}
+        self.assertEqual(plan.blockers, [])
+        self.assertLessEqual({"rpm/repodata/repomd.xml", "rpm/example.repo"}, keys)
+
+    def test_deletes_index_files_older_than_the_previous_set(self):
+        project = Project(self, RPM_PROJECT)
+        config = project.config()
+        (project.root / "dist").mkdir()
+        (project.root / "dist" / config.artifacts["example.rpm.amd64"].file).write_bytes(b"rpm")
+        previous = {f"rpm/repodata/previous-{kind}.xml.gz": kind.encode() for kind in ("primary", "filelists", "other")}
+        data = "".join(
+            f'<data type="{kind}"><checksum type="sha256">{hashlib.sha256(kind.encode()).hexdigest()}</checksum>'
+            f'<location href="repodata/previous-{kind}.xml.gz"/></data>'
+            for kind in ("primary", "filelists", "other")
+        )
+        repomd = f'<repomd xmlns="{RPMMD}">{data}</repomd>'.encode()
+        older = {f"rpm/repodata/older-{kind}.xml.gz": b"old" for kind in ("primary", "filelists", "other")}
+        objects = {"rpm/repodata/repomd.xml": repomd, **previous, **older, "rpm/example-0.9.0-1.x86_64.rpm": b"old"}
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+
+        with patch.dict(os.environ, {"GPG_KEY_ID": ""}), patch.object(rpm_publisher, "stage", staged_repository):
+            plan = rpm_publisher.plan(Context(config, workdir.name, allow_unsigned=True, bucket=MemoryBucket(objects)))
+
+        deleted = {action.key for action in plan.actions if isinstance(action, Delete)}
+        self.assertEqual(deleted, {*older, "rpm/example-0.9.0-1.x86_64.rpm"})
 
 
 if __name__ == "__main__":

@@ -29,7 +29,9 @@ class GpgSigner:
         if not re.fullmatch(r"[A-F0-9]{40,64}", self.fingerprint):
             raise RuntimeError("GPG returned an invalid signing fingerprint")
         self.passphrase = passphrase
-        self.timestamp = timestamp
+        # GPG refuses to sign before the key exists, so a key newer than the release signs at its creation.
+        created = max(int(line.split(":")[5]) for line in result.stdout.splitlines() if line.startswith(("sec:", "ssb:")))
+        self.timestamp = None if timestamp is None else max(timestamp, created)
         self.public_key = subprocess.check_output([
             "gpg", "--batch", "--armor", "--export-options", "export-minimal",
             "--export", "--", self.fingerprint,

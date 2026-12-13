@@ -16,17 +16,22 @@ ACTIONS = {
     "buildx": "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1",
     "uv": "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2",
 }
-STORAGE = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL", "AWS_BUCKET")
+STORAGE = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL", "AWS_BUCKET", "AWS_REGION")
+# Secrets a project may leave unset; the job then sees an empty value.
+OPTIONAL = {
+    "AWS_ENDPOINT_URL": "unset for AWS S3, which finds it from AWS_REGION",
+    "AWS_REGION": "unset for R2; required for AWS S3",
+}
 
 
 def ssh_hosts(config):
     """Hosts that publishing pushes to over SSH."""
     hosts = []
-    if config.aur:
+    if config.having("aur"):
         hosts.append(aur.HOST)
-    if config.homebrew:
-        match = re.fullmatch(r"(?:ssh://)?[^@/]+@([^:/]+)[:/].*", config.homebrew.remote)
-        if match:
+    for package in config.having("homebrew"):
+        match = re.fullmatch(r"(?:ssh://)?[^@/]+@([^:/]+)[:/].*", package.homebrew.remote)
+        if match and match.group(1) not in hosts:
             hosts.append(match.group(1))
     return hosts
 
@@ -34,12 +39,12 @@ def ssh_hosts(config):
 def secrets(config):
     """Repository secrets the workflow reads, in the order a project sets them."""
     names = []
-    repositories = [name for name, _, _ in config.repositories()]
+    repositories = list(config.repositories)
     if (config.bucket and config.bucket.artifacts) or repositories:
         names += STORAGE
-    if config.rpm or {"apt", "rpm"} & set(repositories):
+    if config.having("rpm") or {"apt", "rpm"} & set(repositories):
         names += ["GPG_PRIVATE_KEY", "GPG_KEY_ID", "GPG_PASSPHRASE"]
-    if config.apk:
+    if config.having("apk"):
         names.append("APK_PRIVATE_KEY")
     if ssh_hosts(config):
         names.append("SSH_PRIVATE_KEY")
@@ -103,10 +108,9 @@ def workflow(config, known_hosts):
             "          printf '%s\\n' \"$SSH_PRIVATE_KEY\" | ssh-add -\n"
             '          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"\n'
         )
-    if config.aur or config.homebrew:
-        identity = re.fullmatch(
-            r"(.+?) *<([^<>]+)>", (config.aur and config.aur.maintainer) or config.project.maintainer or ""
-        )
+    if config.having("aur") or config.having("homebrew"):
+        maintainers = [package.aur.maintainer for package in config.having("aur")]
+        identity = re.fullmatch(r"(.+?) *<([^<>]+)>", next(iter(maintainers), None) or config.project.maintainer or "")
         if identity is None:
             raise RuntimeError(
                 "project.maintainer: required as 'Name <email>' for the commits CI pushes to AUR or Homebrew"
@@ -127,8 +131,9 @@ def workflow(config, known_hosts):
         )
     signing = [name for name in ("GPG_KEY_ID", "GPG_PASSPHRASE") if name in names]
     steps.append(f"      - run: {yesb} build\n" + _env(signing))
-    if config.deb or config.rpm or config.aur:
-        steps.append(f"      - run: {yesb} lint\n")
+    if config.having("deb") or config.having("rpm") or config.having("aur"):
+        # lint trusts GPG_KEY_ID's key, or rpmlint reports signed RPMs as unknown-key.
+        steps.append(f"      - run: {yesb} lint\n" + _env([name for name in ("GPG_KEY_ID",) if name in names]))
     publish = [
         name
         for name in names

@@ -11,8 +11,9 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from yesb import apk, install, package
-from yesb.config.model import DEB_RELATIONS, INSTALL_SCRIPT, apk_version, package_version
+from yesb import apk, install
+from yesb import package as package_files
+from yesb.config.model import DEB_RELATIONS, apk_version, package_version
 from yesb.helpers.container import build_package, sign_rpms
 from yesb.process import git_revision, release_time, require_buildx, run
 from yesb.progress import size
@@ -92,11 +93,11 @@ def rpm_scriptlets(rpm, paths):
 DEP5_FORMAT = "https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
 
 
-def deb_description(project):
+def deb_description(package):
     """The control Description: synopsis, then the long description when declared."""
-    lines = [project.description]
-    if project.long_description:
-        lines += [f" {line}" if line.strip() else " ." for line in project.long_description.splitlines()]
+    lines = [package.description]
+    if package.long_description:
+        lines += [f" {line}" if line.strip() else " ." for line in package.long_description.splitlines()]
     return "\n".join(lines)
 
 
@@ -127,59 +128,59 @@ def rpm_changelog(project, release, timestamp):
     return entry.replace("%", "%%")
 
 
-def package_spec(config, paths):
-    """Everything yesb.package needs, resolved on the host. paths are the installed files."""
+def package_spec(config, package, paths):
+    """Everything yesb.package needs for package, resolved on the host. paths are the installed files."""
     project = config.project
     timestamp = release_time(config.root)
     archs = {}
     for artifact in config.built():
-        if artifact.format != "appimage":
+        if artifact.package == package.name and artifact.format != "appimage":
             arch = archs.setdefault(artifact.arch.deb, {"deb": artifact.arch.deb, "rpm": artifact.arch.rpm, "files": {}})
             arch["files"][artifact.format] = artifact.file
     spec = {
-        "id": project.id,
+        "id": package.name,
         "version": project.version,
         "package_version": package_version(project.version),
-        "description": project.description,
-        "long_description": project.long_description,
+        "description": package.description,
+        "long_description": package.long_description,
         "maintainer": project.maintainer,
         "license": project.license,
         "source_date_epoch": timestamp,
         "archs": archs,
     }
-    if config.deb:
-        scripts, depends = deb_scripts(config.deb, paths)
-        relations = {field: list(config.deb.relations.get(field, ())) for field in DEB_RELATIONS.values()}
+    if package.deb:
+        scripts, depends = deb_scripts(package.deb, paths)
+        relations = {field: list(package.deb.relations.get(field, ())) for field in DEB_RELATIONS.values()}
         relations["Depends"] = list(dict.fromkeys([*relations["Depends"], *depends]))
         spec["deb"] = {
-            "package_name": config.deb.package_name,
-            "description": deb_description(project),
-            "changelog": deb_changelog(project, config.deb.package_name, timestamp),
+            "package_name": package.name,
+            "description": deb_description(package),
+            "changelog": deb_changelog(project, package.name, timestamp),
             "copyright": deb_copyright(project),
             "relations": {field: values for field, values in relations.items() if values},
-            "section": config.deb.section,
-            "priority": config.deb.priority,
+            "section": package.deb.section,
+            "priority": package.deb.priority,
             "scripts": scripts,
         }
-    if config.rpm:
-        scriptlets, requires = rpm_scriptlets(config.rpm, paths)
-        relations = {tag: list(values) for tag, values in config.rpm.relations.items()}
+    if package.rpm:
+        scriptlets, requires = rpm_scriptlets(package.rpm, paths)
+        relations = {tag: list(values) for tag, values in package.rpm.relations.items()}
         if requires:
             relations["Requires(post)"] = requires
         spec["rpm"] = {
-            "package_name": config.rpm.package_name,
-            "release": config.rpm.release,
+            "package_name": package.name,
+            "release": package.rpm.release,
             "url": project.homepage or project.repository,
-            "changelog": rpm_changelog(project, config.rpm.release, timestamp),
+            "changelog": rpm_changelog(project, package.rpm.release, timestamp),
             "relations": relations,
             "scriptlets": scriptlets,
         }
-    if config.apk:
+    if package.apk:
         spec["apk"] = {
-            "package_name": config.apk.package_name,
-            "version": apk_version(project.version, config.apk.release),
+            "package_name": package.name,
+            "version": apk_version(project.version, package.apk.release),
             "url": project.homepage or project.repository,
-            "depends": list(config.apk.depends),
+            "depends": list(package.apk.depends),
         }
     return spec
 
@@ -255,17 +256,17 @@ def buildx(config, output, target=None, yesb=None):
     run(command)
 
 
-def installed_paths(tree):
-    """Package paths of the files and links below tree."""
+def installed_paths(tree, stage):
+    """Package paths of the files and links below tree, the export of stage."""
     paths = set()
     for path in tree.rglob("*"):
         mode = path.lstat().st_mode
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
-            raise RuntimeError(f"the Dockerfile's last stage exports a special file: /{path.relative_to(tree)}")
+            raise RuntimeError(f"Dockerfile stage {stage!r} exports a special file: /{path.relative_to(tree)}")
         if not stat.S_ISDIR(mode):
             paths.add(PurePosixPath("/", path.relative_to(tree)))
     if not paths:
-        raise RuntimeError("the Dockerfile's last stage exports no files")
+        raise RuntimeError(f"Dockerfile stage {stage!r} exports no files")
     return paths
 
 
@@ -275,59 +276,68 @@ def platform_tree(trees, arch, archs):
     return trees if len(archs) == 1 and not split.is_dir() else split
 
 
-def build_appimages(config, staging, workdir):
-    """Build the Dockerfile's appimage stage with appimage.py and its spec as the yesb context."""
-    appimage = config.package.appimage
-    context = workdir / "yesb"
+def build_appimages(config, package, staging, workdir):
+    """Build the package's AppImage stage with appimage.py and its spec as the yesb context."""
+    appimage = package.appimage
+    context = workdir / f"yesb-{package.name}"
     context.mkdir()
     shutil.copy2(APPIMAGE, context / "appimage.py")
     spec = {
         "binary": str(appimage.binary),
         "icon": appimage.icon and str(appimage.icon),
         "desktop": appimage.desktop and str(appimage.desktop),
-        "files": {artifact.arch.deb: artifact.file for artifact in config.built() if artifact.format == "appimage"},
+        "files": {
+            artifact.arch.deb: artifact.file
+            for artifact in config.built()
+            if artifact.format == "appimage" and artifact.package == package.name
+        },
     }
     (context / "appimage-spec.json").write_text(json.dumps(spec, indent=2))
-    buildx(config, f"type=local,dest={staging},platform-split=true", target="appimage", yesb=context)
-    flatten_output(staging)
+    output = workdir / f"appimage-{package.name}"
+    buildx(config, f"type=local,dest={output},platform-split=true", target=appimage.stage, yesb=context)
+    flatten_output(output)
+    for file in output.iterdir():
+        shutil.move(file, staging / file.name)
 
 
 def run_packager(config, staging):
-    """Export the installed files of every platform and package them; AppImages come from the appimage stage."""
+    """Export each package's stage for every platform and package it; AppImages come from their own stage."""
     settings = config.build
     if not settings.dockerfile.is_file():
         raise RuntimeError(f"build.dockerfile: not a file: {settings.dockerfile}")
     require_buildx(settings.archs)
-    built = config.built()
     print(f"building {config.project.id} {config.project.version} for {' '.join(arch.platform for arch in settings.archs)}")
+    images = {"deb": config.helper_images.apt, "rpm": config.helper_images.rpm}
+    signer = apk_signer(config) if config.having("apk") else None
     with tempfile.TemporaryDirectory(prefix="yesb-build-") as directory:
         workdir = Path(directory)
-        if any(artifact.format == "appimage" for artifact in built):
-            build_appimages(config, staging, workdir)
-        if all(artifact.format == "appimage" for artifact in built):
-            return
-        tree = export_trees(config, workdir / "trees")
-        spec = package_spec(config, set().union(*(installed_paths(path) for path in tree.values())))
-        spec_path = workdir / "spec.json"
-        spec_path.write_text(json.dumps(spec, indent=2))
-        images = {"deb": config.helper_images.apt, "rpm": config.helper_images.rpm}
-        apk_tree = tree
-        if config.apk and config.apk.stage:
-            apk_tree = export_trees(config, workdir / "apk-trees", target=config.apk.stage)
-        signer = config.apk and apk_signer(config)
-        for arch, entry in spec["archs"].items():
-            for format, file in entry["files"].items():
-                print(f"packaging {file}", flush=True)
-                if format == "tar":
-                    package.build(format, arch, spec, tree[arch], staging)
-                elif format == "apk":
-                    build_apk(config, spec, entry, apk_tree[arch], workdir, staging, signer)
-                else:
-                    build_package(images[format], format, arch, spec_path, tree[arch], staging)
+        for package in config.packages.values():
+            built = [artifact for artifact in config.built() if artifact.package == package.name]
+            if package.appimage:
+                build_appimages(config, package, staging, workdir)
+            if all(artifact.format == "appimage" for artifact in built):
+                continue
+            tree = export_trees(config, workdir / f"trees-{package.name}", package.stage)
+            paths = set().union(*(installed_paths(path, package.stage) for path in tree.values()))
+            spec = package_spec(config, package, paths)
+            spec_path = workdir / f"spec-{package.name}.json"
+            spec_path.write_text(json.dumps(spec, indent=2))
+            apk_tree = tree
+            if package.apk and package.apk.stage:
+                apk_tree = export_trees(config, workdir / f"apk-trees-{package.name}", package.apk.stage)
+            for arch, entry in spec["archs"].items():
+                for format, file in entry["files"].items():
+                    print(f"packaging {file}", flush=True)
+                    if format == "tar":
+                        package_files.build(format, arch, spec, tree[arch], staging)
+                    elif format == "apk":
+                        build_apk(package, spec, entry, apk_tree[arch], workdir, staging, signer)
+                    else:
+                        build_package(images[format], format, arch, spec_path, tree[arch], staging)
 
 
-def export_trees(config, trees, target=None):
-    """Export the installed files of target, else the last stage, per architecture key."""
+def export_trees(config, trees, target):
+    """Export the installed files of the target stage, per architecture key."""
     buildx(config, f"type=local,dest={trees},platform-split=true", target=target)
     archs = config.build.archs
     return {arch.deb: platform_tree(trees, arch, archs) for arch in archs}
@@ -340,16 +350,16 @@ def apk_signer(config):
     return signer
 
 
-def build_apk(config, spec, entry, tree, workdir, staging, signer):
+def build_apk(package, spec, entry, tree, workdir, staging, signer):
     """Write one .apk on the host; Alpine has no glibc, so glibc-linked binaries are refused."""
-    installed_paths(tree)
+    stage = package.apk.stage or package.stage
+    installed_paths(tree, stage)
     glibc = apk.glibc_binaries(tree)
     if glibc:
-        where = f"[apk] stage = {config.apk.stage!r}" if config.apk.stage else "the Dockerfile's last stage"
         raise RuntimeError(
-            f"{where} has glibc binaries, which do not run on Alpine: {', '.join(glibc)}\n"
+            f"Dockerfile stage {stage!r} has glibc binaries, which do not run on Alpine: {', '.join(glibc)}\n"
             "  build them against musl or statically in a stage holding only the installed files, "
-            "and set [apk] stage"
+            f"and set [packages.{package.name}.apk] stage"
         )
     with tempfile.TemporaryDirectory(prefix="yesb-apk-", dir=workdir) as directory:
         apk.build(spec, entry, tree, Path(directory), staging, signer)
@@ -372,9 +382,9 @@ def build(config):
     built = config.built()
     files = [artifact.file for artifact in built]
     files += [artifact.file for artifact in config.artifacts.values() if artifact.source is not None]
-    script = config.artifacts.get(INSTALL_SCRIPT)
-    if not files and not script:
-        raise RuntimeError("nothing to build: add [deb], [rpm], [apk], [archive], [appimage], or [artifacts.<name>]")
+    scripts = [artifact for artifact in config.artifacts.values() if artifact.format == "install"]
+    if not files and not scripts:
+        raise RuntimeError("nothing to build: add a format to [packages.<name>], or [artifacts.<name>]")
 
     output_dir = config.build.output_dir
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -384,16 +394,13 @@ def build(config):
             run_packager(config, staging)
             sign_built_rpms(config, staging)
         copy_declared_artifacts(config, staging)
-        if script:
-            (staging / script.file).write_text(install.script(config))
+        for script in scripts:
+            (staging / script.file).write_text(install.script(config, config.packages[script.package]))
             (staging / script.file).chmod(0o755)
             files.append(script.file)
         missing = [name for name in files if not (staging / name).is_file()]
         if missing:
             raise RuntimeError(f"build did not produce: {', '.join(missing)}")
-        git = config.aur and config.aur.package("git")
-        if git:
-            shutil.copy2(git.recipe, staging / git.recipe.name)
         write_checksums(staging, files)
         replace_output(staging, output_dir)
     finally:

@@ -86,12 +86,27 @@ def spdx(text):
     return next((name for name, phrases in LICENSES if all(phrase in text for phrase in phrases)), "")
 
 
+def stage_name(line):
+    match = re.search(r"\sAS\s+(\S+)\s*$", line, re.IGNORECASE)
+    return match and match.group(1)
+
+
 def stages(dockerfile):
-    """Named stages, and whether the last stage starts FROM scratch."""
+    """Named stages, whether the last stage starts FROM scratch, and the last stage's name or None."""
     froms = re.findall(r"^\s*FROM\s+(.+)$", dockerfile, flags=re.IGNORECASE | re.MULTILINE)
-    names = [match.group(1) for line in froms if (match := re.search(r"\sAS\s+(\S+)\s*$", line, re.IGNORECASE))]
+    names = [name for line in froms if (name := stage_name(line))]
     last_scratch = bool(froms) and froms[-1].split()[0].lower() == "scratch"
-    return names, last_scratch
+    return names, last_scratch, froms and stage_name(froms[-1])
+
+
+def package_stage(root, answers):
+    """The stage holding the files to install: a named last FROM scratch stage, else one named after the project."""
+    dockerfile = root / "Dockerfile"
+    if not answers.get("stage") and dockerfile.is_file():
+        _, last_scratch, last = stages(dockerfile.read_text())
+        if last_scratch and last:
+            return last
+    return answers["id"]
 
 
 def existing(root):
@@ -101,7 +116,7 @@ def existing(root):
     except (OSError, tomllib.TOMLDecodeError):
         return {}
     project = data.get("project") if isinstance(data.get("project"), dict) else {}
-    found = {key: project[key] for key in ("id", "description", "license", "maintainer", "version_file") if key in project}
+    found = {key: project[key] for key in ("id", "license", "maintainer", "version_file") if key in project}
     found["repository"] = project.get("repository") or project.get("homepage") or ""
     platforms = data.get("build", {}).get("platforms") if isinstance(data.get("build"), dict) else None
     if isinstance(platforms, list):
@@ -113,25 +128,29 @@ def existing(root):
         return value if isinstance(value, dict) else None
 
     bucket = table("bucket") or {}
+    package = table("packages", project.get("id")) or {}
+    description = package.get("description", project.get("description"))
+    if isinstance(description, str):
+        found["description"] = description
     targets = [
         key
         for key, present in (
-            ("apt", table("deb", "repository")),
-            ("rpm", table("rpm", "repository")),
-            ("apk", table("apk", "repository")),
-            ("aur", table("aur")),
-            ("homebrew", table("homebrew")),
+            ("apt", table("repositories", "apt")),
+            ("rpm", table("repositories", "rpm")),
+            ("apk", table("repositories", "apk")),
+            ("aur", package.get("aur")),
+            ("homebrew", package.get("homebrew")),
             ("github", table("github")),
             ("bucket", bucket.get("artifacts")),
             ("docker", table("docker")),
-            ("install_script", table("install_script")),
+            ("install_script", package.get("install_script")),
         )
         if present is not None and present != []
     ]
     found["targets"] = targets
     for key, section, field in (
         ("packages_url", bucket, "url"),
-        ("tap", data.get("homebrew", {}), "tap"),
+        ("tap", package.get("homebrew", {}), "tap"),
         ("image", data.get("docker", {}), "image"),
         ("github", data.get("github", {}), "repository"),
     ):
@@ -198,7 +217,7 @@ def relevant(key, answers, root):
         dockerfile = root / "Dockerfile"
         if not dockerfile.is_file():
             return False
-        names, last_scratch = stages(dockerfile.read_text())
+        names, last_scratch, _ = stages(dockerfile.read_text())
         return bool(names) and not last_scratch
     if key == "binary":
         return bool(answers.get("stage"))
@@ -283,13 +302,16 @@ def toml_list(values):
 def release_toml(answers, root):
     """release.toml for answers: what yesb builds, where files are published, where users install from."""
     targets, archs = set(answers["targets"]), answers["platforms"]
-    repositories = [name for name in ("apt", "rpm", "apk") if name in targets]
-    stores = [name for name in ("bucket", "github") if name in targets]
+    name = answers["id"]
+    package = f"packages.{name}"
+    repositories = [target for target in ("apt", "rpm", "apk") if target in targets]
+    formats = [{"apt": "deb", "rpm": "rpm", "apk": "apk"}[target] for target in repositories]
+    stores = [store for store in ("bucket", "github") if store in targets]
     source = toml_string(stores[0]) if stores else None
     macos = ["macos"] if "homebrew" in targets else []
     script = ["install_script"] if "install_script" in targets and stores else []
     lines = [f"yesb = {toml_string(__version__)}", "", "[project]"]
-    for key in ("id", "version_file", "description", "maintainer"):
+    for key in ("id", "version_file", "maintainer"):
         lines.append(f"{key} = {toml_string(answers[key])}")
     if answers["repository"]:
         lines.append(f"repository = {toml_string(answers['repository'])}")
@@ -298,50 +320,53 @@ def release_toml(answers, root):
         lines.append(f"license_file = {toml_string(license_file(root))}")
     lines += ["", "[build]", f"platforms = {toml_list(f'linux/{arch}' for arch in archs)}"]
 
-    built = []
-    for name, section in (("apt", "deb"), ("rpm", "rpm"), ("apk", "apk")):
-        if name in targets:
-            built += ["", f"[{section}]"]
+    built = [
+        "",
+        f"[{package}]",
+        f"description = {toml_string(answers['description'])}",
+        f"stage = {toml_string(package_stage(root, answers))}",
+    ]
+    for format in formats:
+        built += ["", f"[{package}.{format}]"]
     if stores:
-        built += ["", "[archive]"]
+        built += ["", f"[{package}.archive]"]
     if macos:
         built += [
             "",
             "[artifacts.macos]",
-            f'file = "{answers["id"]}_{{version}}_darwin_universal.tar.gz"  # your macOS build writes this to dist/',
+            f'file = "{name}_{{version}}_darwin_universal.tar.gz"  # your macOS build writes this to dist/',
         ]
 
     published = []
     if repositories or "bucket" in targets:
         published += ["", "[bucket]", f"url = {toml_string(answers['packages_url'])}"]
         if repositories:
-            published.append(f"origin = {toml_string(answers['id'])}")
+            published.append(f"origin = {toml_string(name)}")
         if "bucket" in targets:
             published.append(f"artifacts = {toml_list(['archive', *macos, *script])}")
     if "github" in targets:
-        packages = [section for name, section in (("apt", "deb"), ("rpm", "rpm")) if name in targets]
+        packages = [format for format in formats if format != "apk"]
         published += ["", "[github]"]
         if answers.get("github"):
             published.append(f"repository = {toml_string(answers['github'])}")
         published += ['tag = "v{version}"', f"artifacts = {toml_list([*packages, 'archive', *macos, *script])}"]
 
     channels = []
-    for name, section in (("apt", "deb"), ("rpm", "rpm"), ("apk", "apk")):
-        if name in targets:
-            channels += ["", f"[{section}.repository]", 'from = "bucket"']
+    for target in repositories:
+        channels += ["", f"[repositories.{target}]", 'from = "bucket"']
     if "install_script" in targets:
-        channels += ["", "[install_script]"] + ([f"from = {source}"] if source else [])
+        channels += ["", f"[{package}.install_script]"] + ([f"from = {source}"] if source else [])
     if "aur" in targets:
-        channels += ["", "[aur.bin]", f"from = {source}"]
+        channels += ["", f"[{package}.aur.bin]", f"from = {source}"]
     if "homebrew" in targets:
         channels += [
             "",
-            "[homebrew]",
+            f"[{package}.homebrew]",
             f"tap = {toml_string(answers['tap'])}",
             f"from = {source}",
-            f"formula = {toml_string(answers['id'])}",
+            f"formula = {toml_string(name)}",
             "",
-            "[homebrew.archives]",
+            f"[{package}.homebrew.archives]",
             'macos = "macos"',
         ]
         if set(archs) == {"amd64", "arm64"}:
@@ -359,7 +384,7 @@ def install_stage(answers):
     """The last Dockerfile stage: the files to install, at their installed paths."""
     stage = answers.get("stage") or "build"
     binary = answers.get("binary") or f"/app/{answers['id']}"
-    return f"FROM scratch\nCOPY --from={stage} {binary} /usr/bin/{answers['id']}\n"
+    return f"FROM scratch AS {answers['id']}\nCOPY --from={stage} {binary} /usr/bin/{answers['id']}\n"
 
 
 def planned_files(root, answers):
@@ -390,11 +415,13 @@ def next_steps(root, answers):
     targets = set(answers["targets"])
     steps = []
     dockerfile = root / "Dockerfile"
-    ends_with_files = dockerfile.is_file() and stages(dockerfile.read_text())[1]
+    _, ends_with_files, last = stages(dockerfile.read_text()) if dockerfile.is_file() else ([], False, None)
     if not answers.get("stage") and not ends_with_files:
         steps.append("end the Dockerfile with the files to install, for example:\n" + "".join(
             f"      {line}\n" for line in install_stage(answers).splitlines()
         ).rstrip("\n"))
+    elif not answers.get("stage") and not last:
+        steps.append(f"name the Dockerfile's last stage: FROM scratch AS {answers['id']}")
     if "docker" in targets and not (root / "Dockerfile.runtime").is_file():
         steps.append("write Dockerfile.runtime, the Dockerfile for the image")
     if "homebrew" in targets:
@@ -416,7 +443,7 @@ def ask_terminal(root):
             options = TARGETS if question.key == "targets" else PLATFORMS
             return prompt.checkboxes(question.text, options, default, check)
         if question.key == "stage":
-            names, _ = stages((root / "Dockerfile").read_text())
+            names, _, _ = stages((root / "Dockerfile").read_text())
             options = [(name, name) for name in names] + [(SKIP_STAGE, "none, leave the Dockerfile as it is")]
             return prompt.choice(question.text, options, default or names[-1])
         return prompt.text(question.text, default, check)

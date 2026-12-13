@@ -22,12 +22,12 @@ class Target:
 TARGETS = (
     Target("bucket", lambda config: bool(config.bucket and config.bucket.artifacts), bucket),
     Target("github", lambda config: config.github is not None, github),
-    Target("apt", lambda config: bool(config.deb and config.deb.repository), apt),
-    Target("rpm", lambda config: bool(config.rpm and config.rpm.repository), rpm),
-    Target("apk", lambda config: bool(config.apk and config.apk.repository), apk),
+    Target("apt", lambda config: "apt" in config.repositories, apt),
+    Target("rpm", lambda config: "rpm" in config.repositories, rpm),
+    Target("apk", lambda config: "apk" in config.repositories, apk),
     Target("docker", lambda config: config.docker is not None, docker),
-    Target("aur", lambda config: config.aur is not None, aur),
-    Target("homebrew", lambda config: config.homebrew is not None, homebrew),
+    Target("aur", lambda config: bool(config.having("aur")), aur),
+    Target("homebrew", lambda config: bool(config.having("homebrew")), homebrew),
 )
 TARGET_NAMES = tuple(target.name for target in TARGETS)
 

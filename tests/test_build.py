@@ -21,9 +21,9 @@ license = "MIT"
 [build]
 platforms = ["linux/arm64"]
 
-[deb]
-[rpm]
-[archive]
+[packages.example.deb]
+[packages.example.rpm]
+[packages.example.archive]
 """
 
 SYSTEMD_FILES = {PurePosixPath("/usr/lib/sysusers.d/example.conf"), PurePosixPath("/usr/lib/tmpfiles.d/example.conf")}
@@ -31,7 +31,7 @@ SYSTEMD_FILES = {PurePosixPath("/usr/lib/sysusers.d/example.conf"), PurePosixPat
 
 class PackageSpecTests(unittest.TestCase):
     def test_spec_carries_resolved_names(self):
-        spec = package_spec(Project(self, PACKAGES).config(), set())
+        spec = package_spec(config := Project(self, PACKAGES).config(), config.packages["example"], set())
 
         self.assertEqual(spec["version"], "1.2.3")
         self.assertEqual(
@@ -47,11 +47,11 @@ class PackageSpecTests(unittest.TestCase):
 
     def systemd_spec(self, postinst=None):
         config = PACKAGES.replace(
-            "[deb]",
-            '[deb]\ndepends = ["libc6"]\n' + ('[deb.scripts]\npostinst = "packaging/postinst"\n' if postinst else ""),
+            "[packages.example.deb]",
+            '[packages.example.deb]\ndepends = ["libc6"]\n' + ('[packages.example.deb.scripts]\npostinst = "packaging/postinst"\n' if postinst else ""),
         )
         files = {"packaging/postinst": postinst} if postinst else {}
-        return package_spec(Project(self, config, files=files).config(), SYSTEMD_FILES)
+        return package_spec(config := Project(self, config, files=files).config(), config.packages["example"], SYSTEMD_FILES)
 
     def test_deb_applies_shipped_sysusers_and_tmpfiles(self):
         deb = self.systemd_spec()["deb"]
@@ -77,8 +77,8 @@ class PackageSpecTests(unittest.TestCase):
             self.systemd_spec("#!/bin/bash\necho project\n")
 
     def test_rpm_post_applies_sysusers_and_tmpfiles_before_project_post(self):
-        config = PACKAGES.replace("[rpm]", '[rpm.scripts]\npost = "post.sh"\n')
-        rpm = package_spec(Project(self, config, files={"post.sh": "echo project\n"}).config(), SYSTEMD_FILES)["rpm"]
+        config = PACKAGES.replace("[packages.example.rpm]", '[packages.example.rpm.scripts]\npost = "post.sh"\n')
+        rpm = package_spec(config := Project(self, config, files={"post.sh": "echo project\n"}).config(), config.packages["example"], SYSTEMD_FILES)["rpm"]
 
         self.assertEqual(
             rpm["scriptlets"],
@@ -94,7 +94,7 @@ class PackageSpecTests(unittest.TestCase):
         )
         files = {"LICENSE": "Copyright (c) Example\n\nPermission is granted.\n"}
         with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1764633600"}):
-            spec = package_spec(Project(self, config, files=files).config(), set())
+            spec = package_spec(config := Project(self, config, files=files).config(), config.packages["example"], set())
         deb, rpm = spec["deb"], spec["rpm"]
 
         self.assertEqual(deb["description"], "An example\n First paragraph.\n .\n Second paragraph.")
@@ -112,12 +112,12 @@ class PackageSpecTests(unittest.TestCase):
         )
 
     def test_deb_description_is_the_synopsis_without_a_long_description(self):
-        self.assertEqual(package_spec(Project(self, PACKAGES).config(), set())["deb"]["description"], "An example")
+        self.assertEqual(package_spec(config := Project(self, PACKAGES).config(), config.packages["example"], set())["deb"]["description"], "An example")
 
     def test_rpm_scriptlets_keep_the_interpreter_and_escape_macros(self):
-        config = PACKAGES.replace("[rpm]", '[rpm.scripts]\npost = "post.sh"\npreun = "preun.sh"\n')
+        config = PACKAGES.replace("[packages.example.rpm]", '[packages.example.rpm.scripts]\npost = "post.sh"\npreun = "preun.sh"\n')
         files = {"post.sh": "#!/bin/bash\necho 100%\n", "preun.sh": "echo bye\n"}
-        scriptlets = package_spec(Project(self, config, files=files).config(), set())["rpm"]["scriptlets"]
+        scriptlets = package_spec(config := Project(self, config, files=files).config(), config.packages["example"], set())["rpm"]["scriptlets"]
 
         self.assertEqual(scriptlets, "%post -p /bin/bash\necho 100%%\n\n%preun\necho bye\n")
 
@@ -139,7 +139,7 @@ class PackagerTests(unittest.TestCase):
             return (Path(output) / "example_1.2.3_linux_arm64.tar.gz").read_bytes()
 
     def test_tar_holds_the_tree_reproducibly(self):
-        spec = package_spec(Project(self, PACKAGES).config(), set())
+        spec = package_spec(config := Project(self, PACKAGES).config(), config.packages["example"], set())
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
             write_tree(
@@ -184,12 +184,12 @@ class PackagerTests(unittest.TestCase):
             tree = Path(directory)
             write_tree(tree, {"usr/lib/sysusers.d/example.conf": ""}, [("usr/lib/link", "sysusers.d")])
             self.assertEqual(
-                installed_paths(tree),
+                installed_paths(tree, "example"),
                 {PurePosixPath("/usr/lib/sysusers.d/example.conf"), PurePosixPath("/usr/lib/link")},
             )
             os.mkfifo(tree / "fifo")
             with self.assertRaisesRegex(RuntimeError, "special file: /fifo"):
-                installed_paths(tree)
+                installed_paths(tree, "example")
 
 
 if __name__ == "__main__":
