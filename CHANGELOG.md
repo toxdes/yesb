@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+No code changes. The helper images are 0.3.0's.
+
+### Changed
+
+- The README shows `yesb serve apt` for an install test, and how the
+  `yesb ci init` workflow reads secrets from a GitHub environment.
+
 ## 0.3.0
 
 ### Breaking
