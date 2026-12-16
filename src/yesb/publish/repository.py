@@ -7,6 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
+from yesb.paths import safe_object_path
 from yesb.signing import export_public_key
 from yesb.plan import Change, Upload
 from yesb.process import check_tools
@@ -93,10 +94,20 @@ def location(url):
     return None
 
 
+def archive_prefix(config, path):
+    """Scope the shared redirect to the GitHub repository, independently of package names."""
+    slug = config.github.repository.split("/")[1]
+    return safe_object_path(f"{path}/{slug}")
+
+
+def archive_path(config, path, version, filename):
+    return safe_object_path(f"{archive_prefix(config, path)}/{config.github.tag_for(version)}/{filename}")
+
+
 def check_redirect(context, plan, path, file):
-    """Block unless public_base_url/path/<tag>/<file> redirects to the GitHub release download."""
+    """Block unless public_base_url/path/<repo>/<tag>/<file> redirects to the GitHub release download."""
     config = context.config
-    base = f"{config.bucket.url.rstrip('/')}/{path}/"
+    base = f"{config.bucket.url.rstrip('/')}/{archive_prefix(config, path)}/"
     target = f"https://github.com/{config.github.repository}/releases/download/"
     probe = f"{base}{config.github.tag}/{file}"
     if location(probe) != f"{target}{config.github.tag}/{file}":

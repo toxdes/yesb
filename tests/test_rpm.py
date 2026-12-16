@@ -17,7 +17,19 @@ from yesb.package import PORTABLE_REQUIRES
 from yesb.plan import Context, Delete
 from yesb.publish import rpm as rpm_publisher
 from yesb.publish.rpm import find_rpms, load_existing_metadata
-from yesb.repo.rpm import COMMON, RPMMD, build_repo, metadata_records, retained_rpm_paths, validate_package_locations
+from yesb.repo.rpm import COMMON, RPMMD, build_repo, history_paths, metadata_records, retained_rpm_paths, validate_package_locations
+
+
+class HistoryPathTests(unittest.TestCase):
+    def test_root_legacy_and_repository_scoped_paths(self):
+        paths = ["tool.rpm", "gh/v1/tool.rpm", "gh/tools/v1/tool.rpm"]
+        self.assertEqual(history_paths(paths), paths)
+
+    def test_invalid_archive_paths(self):
+        for path in ["gh/../v1/tool.rpm", "gh//v1/tool.rpm", "gh/./v1/tool.rpm",
+                     "other/tools/v1/tool.rpm", "gh/org/tools/v1/tool.rpm", "gh/tools/v1/tool.deb"]:
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                history_paths([path])
 
 
 class RecordingBucket(MemoryBucket):

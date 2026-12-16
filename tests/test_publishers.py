@@ -16,7 +16,7 @@ from yesb.config import ConfigError
 from yesb.plan import Change, Command, Context, Delete, Plan, apply, render, tree_uploads
 from yesb.publish import apt, github, homebrew, repository, rpm
 from yesb.publish import bucket as bucket_target
-from yesb.publish.docker import docker_command
+from yesb.publish.docker import docker_command, published
 from yesb.publish.homebrew import find_archives, generate_formula
 from yesb.publish.repository import bind, release_markers, release_state
 from yesb.repo.apt import merge_packages
@@ -268,6 +268,18 @@ EXAMPLE = "value"
 
 
 class DockerTests(unittest.TestCase):
+    def test_inspect_requires_explicit_absence(self):
+        tag = "docker.io/example/tool:1.2.3"
+        with patch("yesb.publish.docker.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0)
+            self.assertTrue(published(tag))
+            run.return_value = subprocess.CompletedProcess([], 1, stderr=f"ERROR: {tag}: not found\n")
+            self.assertFalse(published(tag))
+            for error in ["unauthorized", "timeout", "other: not found", ""]:
+                run.return_value = subprocess.CompletedProcess([], 1, stderr=error)
+                with self.assertRaisesRegex(RuntimeError, "could not inspect"):
+                    published(tag)
+
     def command(self, latest):
         project = Project(self, DOCKER.format(latest=latest), files={"Dockerfile.runtime": "FROM scratch\n"})
         return docker_command(project.config(), "deadbeef")
@@ -479,10 +491,24 @@ class HistoryTests(unittest.TestCase):
             "\n\n".join(
                 [
                     stanza("1.0.0", "pool/gh/v1.0.0/example_1.0.0_amd64.deb"),
-                    stanza("1.1.0", "pool/gh/v1.1.0/example_1.1.0_amd64.deb", b"1.1"),
+                    stanza("1.1.0", "pool/gh/example/v1.1.0/example_1.1.0_amd64.deb", b"1.1"),
                 ]
             ),
         )
+
+    def test_rpm_keeps_legacy_paths_and_qualifies_new_entries(self):
+        config = Project(self, HISTORY.replace("MODE", "github").replace("deb", "rpm").replace(
+            "repositories.apt", "repositories.rpm").replace("o/example", "o/project")).config()
+        old = "gh/v1.0.0/example-1.0.0-1.x86_64.rpm"
+        new = "example-1.1.0-1.x86_64.rpm"
+        records = [dict(name="example", version=v, href=f, sha256=hashlib.sha256(b"rpm").hexdigest())
+                   for v, f in [("1.0.0", old), ("1.1.0", new)]]
+        context = Context(config, config.root, releases=MemoryReleases({"v1.1.0": {new: b"rpm"}}))
+        with patch.object(rpm, "primary_packages", return_value=records), patch.object(rpm, "relocate") as move:
+            locations = rpm.history_locations(context, "metadata", set())
+        qualified = "gh/project/v1.1.0/" + new
+        move.assert_called_once_with("metadata", new, qualified)
+        self.assertCountEqual(locations, [old, qualified])
 
     def test_bucket_keeps_versions_still_in_storage(self):
         existing = {"apt/pool/main/e/example/example_1.2.0_amd64.deb"}
@@ -505,9 +531,9 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(
             plan.blockers,
             [
-                "history = github needs a redirect from https://packages.example.com/apt/pool/gh/* to "
+                "history = github needs a redirect from https://packages.example.com/apt/pool/gh/example/* to "
                 "https://github.com/o/example/releases/download/* "
-                "(checked https://packages.example.com/apt/pool/gh/v1.2.3/example_1.2.3_amd64.deb)"
+                "(checked https://packages.example.com/apt/pool/gh/example/v1.2.3/example_1.2.3_amd64.deb)"
             ],
         )
 

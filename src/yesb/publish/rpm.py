@@ -14,6 +14,7 @@ from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
     HOST,
+    archive_path,
     archived,
     check_redirect,
     marker_uploads,
@@ -115,7 +116,7 @@ def history_locations(context, existing_metadata, existing):
             if f"{prefix}/{href}" in existing:
                 kept.append(href)
         elif archived(context, release_version(package["version"]), href, package["sha256"]):
-            moved = f"{ARCHIVE}/{config.github.tag_for(release_version(package['version']))}/{PurePosixPath(href).name}"
+            moved = archive_path(config, ARCHIVE, release_version(package["version"]), PurePosixPath(href).name)
             relocate(existing_metadata, href, moved)
             kept.append(moved)
     return sorted(kept)

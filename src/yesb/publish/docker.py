@@ -34,7 +34,12 @@ def docker_command(config, revision):
 def published(tag):
     """Whether the registry already has this tag."""
     inspect = ["docker", "buildx", "imagetools", "inspect", tag]
-    return subprocess.run(inspect, capture_output=True, check=False).returncode == 0
+    result = subprocess.run(inspect, capture_output=True, text=True, check=False)
+    if result.returncode == 0:
+        return True
+    if result.stderr.strip().endswith(f"{tag}: not found"):
+        return False
+    raise RuntimeError(f"could not inspect {tag}: {result.stderr.strip() or 'Buildx failed'}")
 
 
 def lock_key(config):

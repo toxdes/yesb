@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.2
+
+### Changed
+
+- Stop Docker publishing on registry inspection errors unless Buildx reports
+  that the requested tag is missing.
+- Disable checkout credential persistence in generated GitHub workflows.
+
+- GitHub history now includes the repository name in APT and RPM paths.
+  Configure redirects for `apt/pool/gh/<repo>/<tag>/<file>` and
+  `rpm/gh/<repo>/<tag>/<file>` before upgrading. Keep old redirects for
+  previously indexed entries.
+
+### Added
+
+- Standalone migration scripts for verified GitHub release backfills,
+  Linux package recovery and local APT and RPM index previews.
+
 ## 0.3.1
 
 No code changes. The helper images are 0.3.0's.

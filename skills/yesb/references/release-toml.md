@@ -3,7 +3,7 @@
 The first line pins yesb. Any other version refuses to run.
 
 ```toml
-yesb = "0.3.1"
+yesb = "0.3.2"
 ```
 
 A `release.toml` reads in three blocks: what yesb builds, where files are
@@ -344,16 +344,17 @@ apk add <app_name>              # or <app_name>=1.2.3-r0
 `"github"` needs:
 
 - `deb` or `rpm` in `[github] artifacts`
-- a redirect from `<apt prefix>/pool/gh/` or `<rpm prefix>/gh/` to
-  `https://github.com/<repository>/releases/download/`
+- `GH_TOKEN` or `GITHUB_TOKEN` in each APT and RPM publishing step
+- a redirect from `<apt prefix>/pool/gh/<repo>/<tag>/<file>` or
+  `<rpm prefix>/gh/<repo>/<tag>/<file>` to
+  `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`
 
-```nginx
-location /apt/pool/gh/ {
-    rewrite ^/apt/pool/gh/(.*)$ https://github.com/<owner>/<repo>/releases/download/$1 redirect;
-}
-```
+Use the repository slug from `[github] repository`. For example, `org/tools`
+uses `tools` even if the package is called `cli`. Keep existing rules for
+previously indexed `gh/<tag>/<file>` paths. Through yesb 0.3.1, new entries
+also use that shorter format. Check the project’s pinned version first.
 
-`yesb plan` blocks until the redirect works.
+`yesb plan` checks the exact Location header of a HEAD request before publishing.
 
 ## Install script
 
@@ -458,7 +459,7 @@ tap = "<owner>/tap"
 from = "bucket"                 # required: "bucket" or "github", which publishes the archives
 remote = "git@github.com:<owner>/homebrew-tap.git"  # default for a GitHub tap
 branch = "main"                 # default
-formula = "<app_name>"
+formula = "<app_name>"          # required
 binary = "<app_name>"           # path in the macOS archive; default: the package name
 
 [[packages.<app_name>.homebrew.assets]]  # macOS only

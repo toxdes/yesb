@@ -7,7 +7,7 @@ Homebrew, and Docker registries.
 ## Quick start
 
 ```sh
-uvx yesb@0.3.1 init                    # asks a few questions, writes release.toml
+uvx yesb@0.3.2 init                    # asks a few questions, writes release.toml
 ```
 
 `yesb init --yes` takes answers from flags, for scripts and agents. Ctrl-C
@@ -17,7 +17,7 @@ defaults, and replacing it needs a yes or `--force`.
 A written `release.toml`:
 
 ```toml
-yesb = "0.3.1"
+yesb = "0.3.2"
 
 [project]
 id = "<app_name>"
@@ -109,13 +109,107 @@ from = "bucket"
 history = "github"                     # or "bucket"
 ```
 
-`"github"` needs this redirect:
+GitHub history uses the repository name from `[github] repository`, even
+when it differs from the package name. For projects sharing one GitHub owner,
+replace `OWNER` in this example and adjust the repository prefixes as needed.
 
 ```nginx
-location /apt/pool/gh/ {
-    rewrite ^/apt/pool/gh/(.*)$ https://github.com/<owner>/<repo>/releases/download/$1 redirect;
-}
+rewrite ^/apt/pool/gh/([^/]+)/([^/]+)/([^/]+[.]deb)$ https://github.com/OWNER/$1/releases/download/$2/$3 redirect;
+rewrite ^/rpm/gh/([^/]+)/([^/]+)/([^/]+[.]rpm)$ https://github.com/OWNER/$1/releases/download/$2/$3 redirect;
 ```
+
+Keep redirects for older `gh/<tag>/<file>` entries while those entries remain
+indexed. New entries use `gh/<repo>/<tag>/<file>`. Pass `GH_TOKEN` or `GITHUB_TOKEN` to each
+publisher using GitHub history. An existing index only retains older entries
+whose original packages match the GitHub asset digests. Uploading assets alone
+does not recreate missing entries.
+
+### Preview missing index entries
+
+Run from a yesb checkout with yesb installed in the active environment.
+Use a trusted project configuration, Docker, authenticated GitHub CLI, curl
+and the local RPM signing identity. The preview verifies signatures without
+signing. Supply a directory of reviewed packages and a JSON object mapping
+each filename to its SHA-256 hex digest.
+
+```sh
+python3 scripts/migrations/preview_history.py \
+  --config /path/to/project/release.toml --packages packages \
+  --digests digests.json --rpm-fingerprint "$RPM_FINGERPRINT" \
+  --version 1.2.3 --version 1.2.4 --output preview
+```
+
+The configured version must be current and is included automatically. This
+supports stable X.Y.Z tags with the configured naming template and RPM release
+1. Both formats must be available for all configured architectures. The tool
+checks GitHub digests, reads the live shared indexes and builds unsigned local
+previews. It never publishes. Do not upload these snapshots directly. A live
+import must refresh shared metadata under the repository lock, verify redirects
+and sign each index with its own key.
+
+## Backfill existing GitHub releases
+
+Run [backfill_github.py](scripts/migrations/backfill_github.py) from a checkout
+of the project being migrated. Use Python 3.11+, Git, curl and an authenticated
+GitHub CLI. Fetch the tags you want to inspect first. The script defaults to
+the GitHub repository named by `origin`. Use `--repo OWNER/REPO` to override it.
+
+```sh
+script=/path/to/yesb/scripts/migrations/backfill_github.py
+python3 "$script" --all-tags --json > report.json
+python3 "$script" --tag v1.2.3 --tag v1.2.4
+python3 "$script" --tag v1.2.3 --apply
+```
+
+Only run this on trusted tags. Each local stable `vX.Y.Z` tag supplies its
+own legacy `release.toml`, download host and versioned artifact names. A dry
+run downloads the files and checks their SHA-256 sidecars. This checks
+integrity against the same host, not independent provenance.
+
+Optionally pass `--notes-dir DIR` on both runs to replace each selected release
+body with the contents of `DIR/vX.Y.Z.md`. Supply nonempty UTF-8 Markdown for
+each tag. Review the full diffs, including any credits or links being removed.
+Without this option, descriptions stay unchanged.
+
+Review the report before adding `--apply`. It uploads only missing assets to
+existing editable releases and checks GitHub's returned digests before
+applying notes. It never rebuilds packages, creates tags or replaces files.
+An unavailable digest, mismatched commit, missing manifest or failed download
+blocks that tag. Other selected tags continue, including with `--all-tags --apply`.
+Exit status 1 means at least one tag was blocked. After a partial upload,
+retry the dry run. To explicitly omit a known unavailable file, repeat
+`--exclude v1.2.3:tool-1.2.3.zip` as needed on both runs.
+
+### Recover legacy Linux packages locally
+
+Use [recover_packages.py](scripts/migrations/recover_packages.py) for trusted
+legacy tags with a yesb submodule and a single executable in each Linux tarball.
+Keep the yesb checkout’s Git history available. Build the two local packaging
+images from the yesb root (ARM64 requires a native builder or emulation).
+
+```sh
+docker build --platform linux/amd64 -t yesb-recovery:amd64 - < scripts/migrations/Dockerfile.recovery
+docker build --platform linux/arm64 -t yesb-recovery:arm64 - < scripts/migrations/Dockerfile.recovery
+```
+
+In the project checkout, supply a reviewed backfill JSON report, the downloaded
+archives and any original packages. Prefer originals. Supply both package
+formats per architecture and a JSON map of filenames to SHA-256 hex digests
+from verified repository metadata. Omit `--originals` only for missing packages.
+
+```sh
+python3 /path/to/yesb/scripts/migrations/recover_packages.py \
+  --report preview.json --inputs downloads --originals originals.json \
+  --tag v1.2.3 --tag v1.2.4 --output recovery
+```
+
+The tool checks tag commits, archive digests and ELF architecture. It runs
+the tagged packaging code in offline containers, checks package metadata and
+compares both packaged executables with the archive. Each run needs a new
+output directory. Only a completed run produces the top-level report.
+Reconstructed packages have new checksums. Verify signatures on originals,
+test installation and sign rebuilt RPMs separately before publishing.
+The tool never signs, uploads or updates repository indexes.
 
 ## Install script
 
@@ -158,7 +252,7 @@ To use your own image, build it from the same yesb version and set it in
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 --push \
-    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:0.3.1 .
+    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:0.3.2 .
 ```
 
 The same applies to `rpm-helper` and `aur-helper`. yesb refuses an apt or rpm

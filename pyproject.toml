@@ -29,4 +29,4 @@ yesb = "yesb.cli:main"
 path = "src/yesb/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/yesb", "tests", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src/yesb", "scripts/migrations", "tests", "README.md", "CHANGELOG.md", "LICENSE"]
