@@ -70,6 +70,7 @@ class CiTests(unittest.TestCase):
 
         text = ci.workflow(Project(self, toml).config(), [])
 
+        self.assertIn("persist-credentials: false", text)
         self.assertNotIn("qemu", text)
         self.assertNotIn("gpg", text)
         self.assertNotIn("push:", text)

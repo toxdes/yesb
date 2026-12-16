@@ -76,7 +76,7 @@ def workflow(config, known_hosts):
     trigger = "  workflow_dispatch:\n"
     if config.github:
         trigger += f'  push:\n    tags: ["{config.github.tag_template.replace("{version}", "*")}"]\n'
-    steps = [f"      - uses: {ACTIONS['checkout']}\n"]
+    steps = [f"      - uses: {ACTIONS['checkout']}\n        with:\n          persist-credentials: false\n"]
     if platforms - {Arch.AMD64}:
         steps.append(f"      - uses: {ACTIONS['qemu']}\n")
     steps.append(f"      - uses: {ACTIONS['buildx']}\n")

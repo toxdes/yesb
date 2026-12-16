@@ -173,6 +173,26 @@ without their approval.
 
 ## Migrate from the submodule
 
+For historical GitHub assets, use the standalone
+[backfill utility](https://github.com/toxdes/yesb/blob/main/scripts/migrations/backfill_github.py)
+from a yesb checkout. Run it in the project checkout with `--tag vX.Y.Z` or
+`--all-tags --json`. Review missing files and conflicts before requesting
+approval for `--apply`. It needs trusted local tags with legacy manifests
+and existing GitHub releases. To migrate descriptions, render the project's
+curated notes into one `vX.Y.Z.md` per tag and pass `--notes-dir DIR` on both
+runs. Review full body replacements in the diff. Omit this flag to preserve
+descriptions. Keep backfill separate from publishing a new version.
+
+For missing legacy DEBs and RPMs, check the live repositories first. Prefer
+original packages verified against repository metadata. The standalone
+`scripts/migrations/recover_packages.py` stages local reconstructions from
+reviewed tarballs. Keep their provenance separate. Uploading assets alone
+does not restore old APT or RPM index entries. Use the standalone
+`scripts/migrations/preview_history.py` for local reconstruction. Check exact
+HEAD redirects from `<apt-prefix>/pool/gh/<repo>/<tag>/<file>` and
+`<rpm-prefix>/gh/<repo>/<tag>/<file>` to GitHub release downloads. Keep legacy routes for existing entries
+and scope new routes by repository. Pass a GitHub token to both publishers using GitHub history.
+
 1. Record the old build's file list and package contents.
 2. `git rm yesb`, then add `yesb = "<version>"` to `release.toml`. If yesb
    was the only submodule, also `git rm -f .gitmodules`. Remove what still

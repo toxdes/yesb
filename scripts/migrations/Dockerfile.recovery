@@ -1,0 +1,2 @@
+FROM debian:bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev python3 rpm tar cpio && rm -rf /var/lib/apt/lists/*

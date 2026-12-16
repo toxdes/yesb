@@ -9,12 +9,12 @@ ENTRY_POINTS = ("yesb.helpers.runner", "yesb.helpers.rpm_sign_adapter", "yesb.pa
 
 # Filled when the images are pushed for a release. None means the key is required.
 DEFAULT_IMAGES = {
-    "deb": "docker.io/toxdes/yesb-apt-helper@sha256:52b0629ba67af37138753d0a0f744155cf44a3aac42eca0914915f979e6bbdf7",
-    "rpm": "docker.io/toxdes/yesb-rpm-helper@sha256:e3bce9fa88b15e3c1e94757189b0c4186a7ce335d62608581300f07eccca97eb",
+    "deb": "docker.io/toxdes/yesb-apt-helper@sha256:6e840529d8c6be4e260f7ed72eb7bed92d692f11bc554563e3853a9d6e67773b",
+    "rpm": "docker.io/toxdes/yesb-rpm-helper@sha256:f7f505d0cdf3e470bd452c25a15e04bddd3ebd373ae13131e9e043e7e0c5eaef",
     "aur": "docker.io/toxdes/yesb-aur-helper@sha256:8622342d22190d8ba52f9a2b977fc875c7ab92e806901d0e729af912ba2140fb",
 }
 # code_hash() of the code the default deb and rpm images run.
-DEFAULT_CODE = "2d8c6ca7f5e6b2de67d54c220a98df193b95d6434b95bb9e97a3ad46bc07ccb0"
+DEFAULT_CODE = "87256caab66be94299e0306bec001469e569ef79c9d3ee9a16dceda24ab48fd0"
 
 
 def module_path(module):

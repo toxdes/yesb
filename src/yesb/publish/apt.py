@@ -12,6 +12,7 @@ from yesb.plan import Delete, Plan, tree_uploads
 from yesb.process import check_tools
 from yesb.publish.repository import (
     HOST,
+    archive_path,
     archived,
     check_redirect,
     marker_uploads,
@@ -129,8 +130,8 @@ def history_stanzas(context, layout, index, existing):
         else:
             name = PurePosixPath(filename).name
             if archived(context, version, name, stanza_fields(stanza)["SHA256"]):
-                tag = context.config.github.tag_for(release_version(version))
-                kept.append(stanza.replace(f"Filename: {filename}", f"Filename: {ARCHIVE}/{tag}/{name}"))
+                moved = archive_path(context.config, ARCHIVE, release_version(version), name)
+                kept.append(stanza.replace(f"Filename: {filename}", f"Filename: {moved}"))
     return "\n\n".join(kept)
 
 

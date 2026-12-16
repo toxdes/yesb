@@ -97,13 +97,13 @@ def validate_package_locations(rpm_dir, expected):
 
 
 def history_paths(paths):
-    """Validate history locations: files in the repository root or below gh/<tag>/."""
+    """Validate history locations: root files, gh/<tag>/ or gh/<repo>/<tag>/."""
     for href in paths:
         path = PurePosixPath(href)
         if (
             path.is_absolute() or ".." in path.parts or "\\" in href or "\n" in href
-            or not path.name.endswith(".rpm")
-            or not (len(path.parts) == 1 or (len(path.parts) == 3 and path.parts[0] == "gh"))
+            or path.as_posix() != href or "\r" in href or not path.name.endswith(".rpm")
+            or not (len(path.parts) == 1 or (len(path.parts) in (3, 4) and path.parts[0] == "gh"))
         ):
             raise RuntimeError(f"Unsafe RPM history location: {href}")
     return list(paths)
