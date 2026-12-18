@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.3
+
+### Fixed
+
+- Preserve GitHub-backed RPMs from other projects in a shared repository.
+  Stop before signing or uploading if another project's indexed package
+  disappears, moves or changes digest. Upgrade every publisher that writes
+  to the repository. Previously dropped entries require a separate restore.
+
 ## 0.3.2
 
 ### Changed
