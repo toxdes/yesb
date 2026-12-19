@@ -264,6 +264,43 @@ class HelperInputTests(unittest.TestCase):
 
 
 class RpmPlanTests(unittest.TestCase):
+    def shared_plan(self, mode, output):
+        history = f'history = "{mode}"\n' if mode else ""
+        github = '\n[github]\nrepository = "o/example"\ntag = "v{version}"\nartifacts = ["rpm"]\n'
+        project = Project(self, RPM_PROJECT + history + github,
+                          files={"dist/example-1.2.3-1.x86_64.rpm": "rpm"})
+        config = project.config()
+        objects = {"rpm/other-1.2.3-1.x86_64.rpm": b"stored"}
+        ctx = Context(config, project.root, allow_unsigned=True, bucket=MemoryBucket(objects))
+        with (
+            patch.dict(os.environ, {"GPG_KEY_ID": ""}),
+            patch.object(rpm_publisher, "check_redirect"),
+            patch.object(rpm_publisher, "stale_metadata", return_value=[]),
+            patch.object(rpm_publisher, "load_existing_metadata", return_value=project.root),
+            patch.object(rpm_publisher, "primary_packages", side_effect=[self.other, output]),
+            patch.object(rpm_publisher, "stage", side_effect=staged_repository) as stage,
+        ):
+            plan = rpm_publisher.plan(ctx)
+        self.assertFalse(plan.blockers)
+        return stage.call_args.args[-1]
+
+    other = [
+        dict(name="other", version="1.2.3", href=path, sha256="a" * 64)
+        for path in ("gh/v1/other-1-1.x86_64.rpm", "gh/tools/v2/other-2-1.aarch64.rpm",
+                     "other-1.2.3-1.x86_64.rpm")
+    ]
+
+    def test_shared_rpm_history_is_independent_of_publisher_policy(self):
+        for mode in (None, "bucket", "github"):
+            with self.subTest(mode=mode):
+                history = self.shared_plan(mode, self.other)
+                self.assertCountEqual(history, [item["href"] for item in self.other[:2]])
+
+    def test_refuses_lost_or_replaced_packages_from_another_project(self):
+        for output in (self.other[1:], [*self.other[:2], dict(self.other[2], sha256="b" * 64)]):
+            with self.assertRaisesRegex(RuntimeError, "other.*rpm"):
+                self.shared_plan("bucket", output)
+
     def test_uploads_the_helper_tree_and_the_repo_file(self):
         project = Project(self, RPM_PROJECT)
         config = project.config()
@@ -284,9 +321,10 @@ class RpmPlanTests(unittest.TestCase):
         config = project.config()
         (project.root / "dist").mkdir()
         (project.root / "dist" / config.artifacts["example.rpm.amd64"].file).write_bytes(b"rpm")
-        previous = {f"rpm/repodata/previous-{kind}.xml.gz": kind.encode() for kind in ("primary", "filelists", "other")}
+        body = gzip.compress(b"<metadata/>")
+        previous = {f"rpm/repodata/previous-{kind}.xml.gz": body for kind in ("primary", "filelists", "other")}
         data = "".join(
-            f'<data type="{kind}"><checksum type="sha256">{hashlib.sha256(kind.encode()).hexdigest()}</checksum>'
+            f'<data type="{kind}"><checksum type="sha256">{hashlib.sha256(body).hexdigest()}</checksum>'
             f'<location href="repodata/previous-{kind}.xml.gz"/></data>'
             for kind in ("primary", "filelists", "other")
         )

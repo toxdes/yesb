@@ -94,21 +94,25 @@ def stale_metadata(prefix, existing, manifest, previous_repomd):
 ARCHIVE = "gh"
 
 
-def history_locations(context, existing_metadata, existing):
-    """Locations of this project's earlier packages that stay installable; see apt.history_stanzas.
+def history_locations(context, existing_metadata, existing, records):
+    """Keep other projects' archives regardless of this project's history policy.
 
     Archiving a stored package moves its location in existing_metadata, so
     createrepo reuses its record without the payload.
     """
     config = context.config
     prefix, mode = config.repositories["rpm"].prefix, config.repositories["rpm"].history
-    if existing_metadata is None:
-        return []
+    names = package_names(config)
     kept = []
-    for package in primary_packages(existing_metadata):
-        if package["name"] not in package_names(config) or package["version"] == package_version(config.project.version):
-            continue
+    for package in records:
         href = package["href"]
+        if package["name"] not in names:
+            # Bucket files already reach the helper through existing_package_keys.
+            if href.startswith(f"{ARCHIVE}/") and f"{prefix}/{href}" not in existing:
+                kept.append(href)
+            continue
+        if not mode or package["version"] == package_version(config.project.version):
+            continue
         if href.startswith(f"{ARCHIVE}/"):
             if mode == "github":
                 kept.append(href)
@@ -120,6 +124,18 @@ def history_locations(context, existing_metadata, existing):
             relocate(existing_metadata, href, moved)
             kept.append(moved)
     return sorted(kept)
+
+
+def check_shared_packages(records, names, staged):
+    """Compare against the previous index independently of the helper's input list."""
+    shared = [record for record in records if record["name"] not in names]
+    if not shared:
+        return
+    current = {record["href"]: record for record in primary_packages(staged)}
+    for record in shared:
+        href = record["href"]
+        if not record["sha256"] or current.get(href) != record:
+            raise RuntimeError(f"RPM index would lose or change another project's package: {href}")
 
 
 def repo_file(config, signed):
@@ -216,9 +232,11 @@ def plan(context):
     existing_metadata = load_existing_metadata(
         context.bucket, prefix, context.workdir / "existing", existing_package_keys
     )
-    history = history_locations(context, existing_metadata, existing) if history_mode else []
+    records = primary_packages(existing_metadata) if existing_metadata else []
+    history = history_locations(context, existing_metadata, existing, records)
     repo = context.workdir / "repo"
     manifest = set(stage(config, repo, existing_package_keys, existing_metadata, history))
+    check_shared_packages(records, names, repo / prefix)
     if gpg_key:
         manifest |= sign_repository(repo, prefix, gpg_key)
     if config.bucket.url:

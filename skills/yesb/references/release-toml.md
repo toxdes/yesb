@@ -3,7 +3,7 @@
 The first line pins yesb. Any other version refuses to run.
 
 ```toml
-yesb = "0.3.2"
+yesb = "0.3.3"
 ```
 
 A `release.toml` reads in three blocks: what yesb builds, where files are
@@ -334,6 +334,11 @@ wget -O /etc/apk/keys/<origin>.rsa.pub https://packages.example.com/alpine/<orig
 echo https://packages.example.com/alpine >> /etc/apk/repositories
 apk add <app_name>              # or <app_name>=1.2.3-r0
 ```
+
+Set `history` per project. In a shared RPM repository, upgrade every publisher
+to 0.3.3 or later before publishing. Earlier versions can drop other projects'
+GitHub entries. Compare paths and SHA-256 digests with the last complete index.
+Upgrading alone cannot restore entries already missing.
 
 | `history` | Lists | Old packages come from |
 |---|---|---|

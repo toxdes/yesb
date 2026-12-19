@@ -504,8 +504,8 @@ class HistoryTests(unittest.TestCase):
         records = [dict(name="example", version=v, href=f, sha256=hashlib.sha256(b"rpm").hexdigest())
                    for v, f in [("1.0.0", old), ("1.1.0", new)]]
         context = Context(config, config.root, releases=MemoryReleases({"v1.1.0": {new: b"rpm"}}))
-        with patch.object(rpm, "primary_packages", return_value=records), patch.object(rpm, "relocate") as move:
-            locations = rpm.history_locations(context, "metadata", set())
+        with patch.object(rpm, "relocate") as move:
+            locations = rpm.history_locations(context, "metadata", set(), records)
         qualified = "gh/project/v1.1.0/" + new
         move.assert_called_once_with("metadata", new, qualified)
         self.assertCountEqual(locations, [old, qualified])

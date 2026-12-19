@@ -7,7 +7,7 @@ Homebrew, and Docker registries.
 ## Quick start
 
 ```sh
-uvx yesb@0.3.2 init                    # asks a few questions, writes release.toml
+uvx yesb@0.3.3 init                    # asks a few questions, writes release.toml
 ```
 
 `yesb init --yes` takes answers from flags, for scripts and agents. Ctrl-C
@@ -17,7 +17,7 @@ defaults, and replacing it needs a yes or `--force`.
 A written `release.toml`:
 
 ```toml
-yesb = "0.3.2"
+yesb = "0.3.3"
 
 [project]
 id = "<app_name>"
@@ -100,6 +100,10 @@ Every key is in the [`release.toml` reference](skills/yesb/references/release-to
 Published files never change. To publish again, bump the version.
 
 ## Old versions
+
+In a shared RPM repository, upgrade every publisher to 0.3.3 or later.
+Earlier publishers can drop another project's GitHub history from the index.
+If entries are already missing, keep a copy of the last complete index for recovery.
 
 Repositories list only the current version. To keep older ones:
 
@@ -252,7 +256,7 @@ To use your own image, build it from the same yesb version and set it in
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 --push \
-    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:0.3.2 .
+    -f docker/apt-helper.Dockerfile -t docker.io/<owner>/yesb-apt-helper:0.3.3 .
 ```
 
 The same applies to `rpm-helper` and `aur-helper`. yesb refuses an apt or rpm
